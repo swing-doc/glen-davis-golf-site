@@ -1,0 +1,1034 @@
+// ====================================================================
+// SWING REVIEW COACH -- field-test build
+// One folder on the coach's computer holds a folder per student, and a
+// dated folder per session inside it. Everything stays on this computer;
+// nothing is uploaded. Needs Chrome or Edge (the folder access API).
+//
+//   Swing Review Students/            <- the folder the coach chooses once
+//     _Inbox/                         <- optional drop-box for new clips
+//     _field-test-log.txt             <- "Clunky?" notes with timestamps
+//     Jane Smith/
+//       student.json                  <- contact, current top 3 faults
+//       2026-12-10/
+//         session.json                <- club, faults that day, notes
+//         face-on.mp4
+//         down-the-line.mp4
+// ====================================================================
+(function () {
+  'use strict';
+
+  var DB_NAME = 'swing-coach', STORE = 'kv';
+  var VIDEO_EXT = /\.(mp4|mov|m4v|webm|mkv|avi)$/i;
+  var DATE_DIR = /^\d{4}-\d{2}-\d{2}(_\d+)?$/;
+  var FRAME_STEP = 1 / 30;
+
+  var app = document.getElementById('app');
+  var folderLabel = document.getElementById('folderLabel');
+  var changeFolderBtn = document.getElementById('changeFolderBtn');
+
+  var state = {
+    root: null, inbox: null, saved: null, view: 'connect',
+    students: [], suggestions: [],
+    student: null,            // { dir, dirName, meta }
+    sessions: [],             // newest first
+    sessionIdx: -1, angle: 'fo', compareIdx: null,
+    urls: [],
+    ns: null                  // new-session form state
+  };
+
+  // ------------------------------------------------------------------
+  // Small helpers
+  // ------------------------------------------------------------------
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function pad(n) { return n < 10 ? '0' + n : '' + n; }
+  function dateStr(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+  function todayStr() { return dateStr(new Date()); }
+  function prettyDate(s) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s || '');
+    if (!m) return s || '';
+    var d = new Date(+m[1], +m[2] - 1, +m[3]);
+    return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+  }
+  function safeName(n) {
+    return String(n || '').replace(/[\\\/:*?"<>|]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  }
+  function fmtSize(b) { return b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB'; }
+  function fmtT(s) { return (s || 0).toFixed(1) + 's'; }
+  function $(id) { return document.getElementById(id); }
+
+  // Phones put the capture time in the file name: 20261202_105112.mp4 (Samsung) or
+  // PXL_20261203_141530123.mp4 (Pixel). That is steadier than the file's own
+  // "modified" date, which can change when files are copied around. Falls back to
+  // the modified date when the name has no date in it.
+  function clipTime(name, fallbackMs) {
+    var m = /(?:^|[^0-9])(20\d{2})(\d{2})(\d{2})[_-]?(\d{2})(\d{2})(\d{2})/.exec(name || '');
+    if (m) {
+      var d = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+      if (d.getFullYear() === +m[1] && d.getMonth() === +m[2] - 1 && d.getDate() === +m[3] &&
+          +m[4] < 24 && +m[5] < 60 && +m[6] < 60) return d.getTime();
+    }
+    return fallbackMs;
+  }
+
+  var toastTimer = null;
+  function toast(msg) {
+    var t = $('toast');
+    t.textContent = msg; t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.hidden = true; }, 2600);
+  }
+
+  function cleanup() {
+    Array.prototype.forEach.call(document.querySelectorAll('video'), function (v) { try { v.pause(); } catch (e) {} });
+    state.urls.forEach(function (u) { URL.revokeObjectURL(u); });
+    state.urls = [];
+  }
+
+  // ------------------------------------------------------------------
+  // Remember the chosen folder between visits (IndexedDB)
+  // ------------------------------------------------------------------
+  function idb() {
+    return new Promise(function (res, rej) {
+      var r = indexedDB.open(DB_NAME, 1);
+      r.onupgradeneeded = function () { r.result.createObjectStore(STORE); };
+      r.onsuccess = function () { res(r.result); };
+      r.onerror = function () { rej(r.error); };
+    });
+  }
+  function idbGet(k) {
+    return idb().then(function (db) {
+      return new Promise(function (res, rej) {
+        var q = db.transaction(STORE).objectStore(STORE).get(k);
+        q.onsuccess = function () { res(q.result); };
+        q.onerror = function () { rej(q.error); };
+      });
+    });
+  }
+  function idbSet(k, v) {
+    return idb().then(function (db) {
+      return new Promise(function (res, rej) {
+        var tx = db.transaction(STORE, 'readwrite');
+        tx.objectStore(STORE).put(v, k);
+        tx.oncomplete = function () { res(); };
+        tx.onerror = function () { rej(tx.error); };
+      });
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Folder helpers
+  // ------------------------------------------------------------------
+  async function entries(dir) {
+    var out = [];
+    for await (var e of dir.entries()) out.push({ name: e[0], handle: e[1], kind: e[1].kind });
+    return out;
+  }
+  async function readJson(dir, name) {
+    try {
+      var fh = await dir.getFileHandle(name);
+      var f = await fh.getFile();
+      return JSON.parse(await f.text());
+    } catch (e) { return null; }
+  }
+  async function writeJson(dir, name, obj) {
+    var fh = await dir.getFileHandle(name, { create: true });
+    var w = await fh.createWritable();
+    await w.write(JSON.stringify(obj, null, 2));
+    await w.close();
+  }
+  async function dirExists(dir, name) {
+    try { await dir.getDirectoryHandle(name); return true; } catch (e) { return false; }
+  }
+  async function perm(h, ask) {
+    if (!h.queryPermission) return true;
+    var o = { mode: 'readwrite' };
+    if ((await h.queryPermission(o)) === 'granted') return true;
+    if (!ask) return false;
+    return (await h.requestPermission(o)) === 'granted';
+  }
+  async function copyFile(file, destDir, destName) {
+    var fh = await destDir.getFileHandle(destName, { create: true });
+    var w = await fh.createWritable();
+    await file.stream().pipeTo(w);               // closes the writer when done
+    var written = await fh.getFile();
+    if (written.size !== file.size) throw new Error('The copy of ' + file.name + ' came out the wrong size');
+  }
+
+  // ------------------------------------------------------------------
+  // "Clunky?" log -- timestamped notes so the field test can be measured
+  // ------------------------------------------------------------------
+  async function logFriction(note) {
+    var where = state.view + (state.student ? ' / ' + state.student.meta.name : '');
+    var line = new Date().toISOString() + ' | ' + where + ' | ' + (note || '(no note)') + '\n';
+    try {
+      var fh = await state.root.getFileHandle('_field-test-log.txt', { create: true });
+      var prev = '';
+      try { prev = await (await fh.getFile()).text(); } catch (e) {}
+      var w = await fh.createWritable();
+      await w.write(prev + line);
+      await w.close();
+    } catch (e) {
+      try {
+        var arr = JSON.parse(localStorage.getItem('swing-friction') || '[]');
+        arr.push(line);
+        localStorage.setItem('swing-friction', JSON.stringify(arr));
+      } catch (e2) {}
+    }
+  }
+  $('frictionBtn').onclick = function () { $('frictionBox').hidden = false; $('frictionNote').focus(); };
+  $('frictionCancel').onclick = function () { $('frictionBox').hidden = true; };
+  $('frictionSave').onclick = async function () {
+    var inp = $('frictionNote');
+    await logFriction(inp.value.trim());
+    inp.value = ''; $('frictionBox').hidden = true;
+    toast('Logged. Thanks.');
+  };
+  $('frictionNote').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('frictionSave').click(); });
+
+  // ------------------------------------------------------------------
+  // Start-up and connecting to the folder
+  // ------------------------------------------------------------------
+  function renderUnsupported() {
+    app.innerHTML =
+      '<div class="card"><h2>Please open this in Chrome or Edge</h2>' +
+      '<p>This page saves student videos into a folder on your computer, and only Chrome and Edge allow that. ' +
+      'Chrome is free to install. Open this same page address in it and try again.</p></div>';
+  }
+
+  function renderConnect(saved, errMsg) {
+    cleanup();
+    state.view = 'connect';
+    changeFolderBtn.hidden = true; folderLabel.textContent = '';
+    var h = '<div class="card"><h2>Connect your student folder</h2>' +
+      '<p>Make a folder on this computer called <b>Swing Review Students</b>, then choose it here. ' +
+      'Student folders and videos are saved inside it. Nothing is uploaded anywhere.</p>';
+    if (saved) {
+      h += '<p>Last time you used <b>' + esc(saved.name) + '</b>. The browser asks for your OK once per visit.</p>' +
+        '<div class="btn-row"><button class="btn btn-lg" id="reconnectBtn" type="button">Reconnect &ldquo;' + esc(saved.name) + '&rdquo;</button>' +
+        '<button class="btn btn-secondary btn-lg" id="chooseFolderBtn" type="button">Choose a different folder</button></div>';
+    } else {
+      h += '<div class="btn-row"><button class="btn btn-lg" id="chooseFolderBtn" type="button">Choose folder</button></div>';
+    }
+    h += '<div class="error" id="connErr">' + esc(errMsg || '') + '</div></div>';
+    app.innerHTML = h;
+
+    function showErr(e) { $('connErr').textContent = (e && e.message) ? e.message : String(e); }
+    var rc = $('reconnectBtn');
+    if (rc) rc.onclick = async function () {
+      try {
+        if (await perm(saved, true)) await openRoot(saved);
+        else showErr('Permission was not given. Tap Reconnect and choose Allow.');
+      } catch (e) { showErr(e); }
+    };
+    $('chooseFolderBtn').onclick = async function () {
+      try {
+        var h2 = await window.showDirectoryPicker({ id: 'swing-students', mode: 'readwrite' });
+        await idbSet('root', h2);
+        await openRoot(h2);
+      } catch (e) {
+        if (e && e.name === 'AbortError') return;
+        showErr(e);
+      }
+    };
+  }
+
+  async function openRoot(h) {
+    state.root = h; state.saved = h;
+    state.inbox = await h.getDirectoryHandle('_Inbox', { create: true });
+    folderLabel.textContent = h.name;
+    changeFolderBtn.hidden = false;
+    await showStudents();
+  }
+  changeFolderBtn.onclick = function () { renderConnect(state.saved); };
+
+  async function start() {
+    if (!window.showDirectoryPicker) { renderUnsupported(); return; }
+    var saved = null;
+    try { saved = await idbGet('root'); } catch (e) {}
+    if (saved) {
+      state.saved = saved;
+      try {
+        if (await perm(saved, false)) { await openRoot(saved); return; }
+      } catch (e) {}
+      renderConnect(saved);
+      return;
+    }
+    renderConnect(null);
+  }
+
+  // ------------------------------------------------------------------
+  // Students list
+  // ------------------------------------------------------------------
+  async function listSessionNames(dir) {
+    var ents = await entries(dir);
+    return ents.filter(function (e) { return e.kind === 'directory' && DATE_DIR.test(e.name); })
+      .map(function (e) { return e.name; }).sort().reverse();
+  }
+
+  async function inboxVideos() {
+    var out = [];
+    var ents = await entries(state.inbox);
+    for (var i = 0; i < ents.length; i++) {
+      var e = ents[i];
+      if (e.kind !== 'file' || !VIDEO_EXT.test(e.name)) continue;
+      var f = await e.handle.getFile();
+      out.push({ name: e.name, size: f.size, mod: clipTime(e.name, f.lastModified), handle: e.handle, fromInbox: true, role: 'skip' });
+    }
+    out.sort(function (a, b) { return a.mod - b.mod; });
+    return out;
+  }
+
+  async function showStudents() {
+    cleanup(); state.view = 'students'; state.student = null;
+    window.scrollTo(0, 0);
+    app.innerHTML = '<p class="muted">Loading students&hellip;</p>';
+    try {
+      var ents = await entries(state.root);
+      var studs = [], sug = {};
+      for (var i = 0; i < ents.length; i++) {
+        var e = ents[i];
+        if (e.kind !== 'directory' || /^[_.]/.test(e.name)) continue;
+        var meta = (await readJson(e.handle, 'student.json')) || { name: e.name, faults: ['', '', ''], fixed: [] };
+        var names = await listSessionNames(e.handle);
+        (meta.faults || []).forEach(function (f) { if (f && f.trim()) sug[f.trim()] = 1; });
+        (meta.fixed || []).forEach(function (f) { if (f && f.text) sug[f.text.trim()] = 1; });
+        studs.push({ dirName: e.name, dir: e.handle, meta: meta, sessionCount: names.length, last: names[0] || '' });
+      }
+      studs.sort(function (a, b) {
+        if (a.last !== b.last) return a.last < b.last ? 1 : -1;
+        return a.meta.name.localeCompare(b.meta.name);
+      });
+      state.students = studs; state.suggestions = Object.keys(sug).sort();
+      var waiting = (await inboxVideos()).length;
+      renderStudents(waiting);
+    } catch (e) {
+      app.innerHTML = '<div class="card"><h2>Couldn&rsquo;t read the folder</h2><p>' + esc(e.message || e) + '</p>' +
+        '<button class="btn" id="retryBtn" type="button">Try again</button></div>';
+      $('retryBtn').onclick = function () { start(); };
+    }
+  }
+
+  function renderStudents(waiting) {
+    var h = '<h2>Students</h2>';
+    if (waiting) h += '<p class="ok">' + waiting + ' video' + (waiting === 1 ? '' : 's') + ' waiting in your Inbox folder.</p>';
+    h += '<div class="btn-row"><button class="btn btn-lg" id="newStudentBtn" type="button">+ New student</button></div>';
+    h += '<div class="card" id="newStudentForm" hidden><h3>New student</h3>' +
+      '<div class="field"><label class="lbl" for="nsName">Name</label><input type="text" id="nsName"></div>' +
+      '<div class="grid2"><div class="field"><label class="lbl" for="nsEmail">Email (optional)</label><input type="email" id="nsEmail"></div>' +
+      '<div class="field"><label class="lbl" for="nsPhone">Phone (optional)</label><input type="tel" id="nsPhone"></div></div>' +
+      '<button class="btn" id="nsCreate" type="button">Create student</button> ' +
+      '<button class="btn btn-secondary" id="nsCancel" type="button">Cancel</button>' +
+      '<div class="error" id="nsErr"></div></div>';
+    if (state.students.length > 6) h += '<div class="field"><input type="text" id="studentSearch" placeholder="Search students"></div>';
+    h += '<div id="studentList">';
+    if (!state.students.length) h += '<p class="muted">No students yet. Tap &ldquo;New student&rdquo; to add the first one.</p>';
+    state.students.forEach(function (s, i) {
+      var active = (s.meta.faults || []).filter(function (f) { return f && f.trim(); }).length;
+      h += '<button class="student-row" type="button" data-i="' + i + '" data-name="' + esc(s.meta.name.toLowerCase()) + '">' +
+        '<div><div class="nm">' + esc(s.meta.name) + '</div>' +
+        '<div class="meta">' + s.sessionCount + ' session' + (s.sessionCount === 1 ? '' : 's') +
+        (s.last ? ' &middot; last ' + esc(prettyDate(s.last)) : '') + '</div></div>' +
+        '<div>' + (active ? '<span class="pill">' + active + ' active fault' + (active === 1 ? '' : 's') + '</span>' : '') + '</div></button>';
+    });
+    h += '</div>';
+    app.innerHTML = h;
+
+    $('newStudentBtn').onclick = function () { $('newStudentForm').hidden = false; $('nsName').focus(); };
+    $('nsCancel').onclick = function () { $('newStudentForm').hidden = true; };
+    $('nsCreate').onclick = createStudent;
+    var search = $('studentSearch');
+    if (search) search.oninput = function () {
+      var q = search.value.trim().toLowerCase();
+      Array.prototype.forEach.call(document.querySelectorAll('.student-row'), function (b) {
+        b.hidden = q && b.getAttribute('data-name').indexOf(q) === -1;
+      });
+    };
+    Array.prototype.forEach.call(document.querySelectorAll('.student-row'), function (b) {
+      b.onclick = function () { showStudent(parseInt(b.getAttribute('data-i'), 10)); };
+    });
+  }
+
+  async function createStudent() {
+    var err = $('nsErr'); err.textContent = '';
+    var display = $('nsName').value.trim();
+    var folder = safeName(display);
+    if (!folder) { err.textContent = 'Please type a name.'; return; }
+    try {
+      if (await dirExists(state.root, folder)) { err.textContent = 'There is already a student called ' + folder + '.'; return; }
+      var dir = await state.root.getDirectoryHandle(folder, { create: true });
+      var meta = {
+        name: display, email: $('nsEmail').value.trim(), phone: $('nsPhone').value.trim(),
+        created: new Date().toISOString(), faults: ['', '', ''], fixed: []
+      };
+      await writeJson(dir, 'student.json', meta);
+      await showStudents();
+      var idx = state.students.findIndex(function (s) { return s.dirName === folder; });
+      if (idx >= 0) showStudent(idx);
+    } catch (e) { err.textContent = e.message || String(e); }
+  }
+
+  // ------------------------------------------------------------------
+  // One student: faults + dated library
+  // ------------------------------------------------------------------
+  async function loadSessions(dir) {
+    var list = [];
+    var ents = await entries(dir);
+    for (var i = 0; i < ents.length; i++) {
+      var e = ents[i];
+      if (e.kind !== 'directory' || !DATE_DIR.test(e.name)) continue;
+      var meta = (await readJson(e.handle, 'session.json')) || { date: e.name.slice(0, 10) };
+      var vids = { fo: null, dtl: null };
+      var fs = await entries(e.handle);
+      for (var j = 0; j < fs.length; j++) {
+        var f = fs[j];
+        if (f.kind !== 'file') continue;
+        if (/^face-on\./i.test(f.name)) vids.fo = f.handle;
+        else if (/^down-the-line\./i.test(f.name)) vids.dtl = f.handle;
+      }
+      list.push({ name: e.name, dir: e.handle, meta: meta, vids: vids });
+    }
+    list.sort(function (a, b) { return a.name < b.name ? 1 : (a.name > b.name ? -1 : 0); });
+    return list;
+  }
+
+  function normalizeMeta(meta, fallbackName) {
+    meta.name = meta.name || fallbackName;
+    var f = (meta.faults || []).slice(0, 3);
+    while (f.length < 3) f.push('');
+    meta.faults = f;
+    meta.fixed = meta.fixed || [];
+    return meta;
+  }
+
+  async function showStudent(i) {
+    var s = state.students[i];
+    if (!s) return;
+    cleanup(); state.view = 'student';
+    window.scrollTo(0, 0);
+    state.student = { dir: s.dir, dirName: s.dirName, meta: normalizeMeta(s.meta, s.dirName) };
+    app.innerHTML = '<p class="muted">Loading&hellip;</p>';
+    try {
+      state.sessions = await loadSessions(s.dir);
+      renderStudent();
+    } catch (e) {
+      app.innerHTML = '<div class="card"><h2>Couldn&rsquo;t open this student</h2><p>' + esc(e.message || e) + '</p></div>';
+    }
+  }
+
+  function saveStudentMeta() { return writeJson(state.student.dir, 'student.json', state.student.meta); }
+
+  function faultInputsHtml(faults, idPrefix, withFixed) {
+    var h = '<datalist id="faultSuggest">' + state.suggestions.map(function (t) { return '<option value="' + esc(t) + '">'; }).join('') + '</datalist>';
+    for (var i = 0; i < 3; i++) {
+      h += '<div class="fault-row"><div class="fault-num">' + (i + 1) + '</div>' +
+        '<input type="text" list="faultSuggest" id="' + idPrefix + i + '" value="' + esc(faults[i] || '') + '" placeholder="Fault ' + (i + 1) + '">' +
+        (withFixed ? '<button class="cbtn fix-btn" type="button" data-i="' + i + '">Fixed &#10003;</button>' : '') + '</div>';
+    }
+    return h;
+  }
+
+  function renderStudent() {
+    window.scrollTo(0, 0);
+    var st = state.student, m = st.meta, ss = state.sessions;
+    var h = '<button class="back" id="backBtn" type="button">&larr; All students</button>';
+    h += '<h2>' + esc(m.name) + '</h2>';
+    var contact = [m.email, m.phone].filter(Boolean).join('  ·  ');
+    if (contact) h += '<p class="small">' + esc(contact) + '</p>';
+
+    h += '<div class="btn-row">';
+    if (ss.length >= 2) h += '<button class="btn btn-lg" id="compareLatestBtn" type="button">Compare last two sessions</button>';
+    h += '<button class="btn ' + (ss.length >= 2 ? 'btn-secondary ' : '') + 'btn-lg" id="newSessionBtn" type="button">+ New session</button></div>';
+
+    h += '<div class="card"><h3>Top 3 faults to work on</h3>' +
+      '<p class="small">These carry over to every session until you tap Fixed.</p>' +
+      faultInputsHtml(m.faults, 'fault', true);
+    if (m.fixed.length) {
+      h += '<details style="margin-top:10px;"><summary class="small muted" style="cursor:pointer;">Fixed so far (' + m.fixed.length + ')</summary><ul class="fixed-list">' +
+        m.fixed.slice().reverse().map(function (f) { return '<li>' + esc(f.text) + ' &mdash; fixed ' + esc(prettyDate(f.fixedOn)) + '</li>'; }).join('') + '</ul></details>';
+    }
+    h += '</div>';
+
+    h += '<div class="card"><h3>Swing library</h3>';
+    if (!ss.length) h += '<p class="muted">No sessions yet. Tap &ldquo;New session&rdquo; after filming the first swings.</p>';
+    ss.forEach(function (s, i) {
+      var faults = (s.meta.faults || []).filter(Boolean).join(' · ');
+      h += '<button class="sess-row" type="button" data-i="' + i + '"><img alt="" data-thumb="' + i + '">' +
+        '<div><div class="d">' + esc(prettyDate(s.name)) + (s.meta.club ? ' &middot; ' + esc(s.meta.club) : '') + '</div>' +
+        '<div class="f">' + (s.vids.fo ? '<span class="pill">Face-on</span>' : '') + (s.vids.dtl ? '<span class="pill">Down-the-line</span>' : '') +
+        (faults ? esc(faults) : '') + '</div></div></button>';
+    });
+    h += '</div>';
+    app.innerHTML = h;
+
+    $('backBtn').onclick = showStudents;
+    $('newSessionBtn').onclick = showNewSession;
+    var cl = $('compareLatestBtn'); if (cl) cl.onclick = function () { showSession(0); };
+
+    for (var i = 0; i < 3; i++) (function (idx) {
+      $('fault' + idx).addEventListener('change', async function () {
+        m.faults[idx] = this.value.trim();
+        try { await saveStudentMeta(); } catch (e) { toast('Could not save: ' + (e.message || e)); }
+      });
+    })(i);
+    Array.prototype.forEach.call(document.querySelectorAll('.fix-btn'), function (b) {
+      b.onclick = async function () {
+        var idx = parseInt(b.getAttribute('data-i'), 10);
+        var text = (m.faults[idx] || '').trim();
+        if (!text) return;
+        m.fixed.push({ text: text, fixedOn: todayStr() });
+        m.faults[idx] = '';
+        try { await saveStudentMeta(); } catch (e) { toast('Could not save: ' + (e.message || e)); }
+        renderStudent();
+      };
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('.sess-row'), function (b) {
+      b.onclick = function () { showSession(parseInt(b.getAttribute('data-i'), 10)); };
+    });
+    ss.forEach(function (s, i) {
+      var h2 = s.vids.fo || s.vids.dtl;
+      var img = document.querySelector('img[data-thumb="' + i + '"]');
+      if (h2 && img) queueThumb(h2, img);
+    });
+  }
+
+  // Thumbnails are made one at a time so a big library doesn't freeze the page.
+  var thumbQueue = Promise.resolve();
+  function queueThumb(fileHandle, img) {
+    thumbQueue = thumbQueue.then(function () {
+      return makeThumb(fileHandle).then(function (u) { if (u && img.isConnected) img.src = u; }).catch(function () {});
+    });
+  }
+  function makeThumb(fh) {
+    return fh.getFile().then(function (file) {
+      return new Promise(function (res) {
+        var url = URL.createObjectURL(file);
+        var v = document.createElement('video');
+        v.muted = true; v.preload = 'metadata'; v.playsInline = true;
+        var done = false;
+        function fin(u) { if (done) return; done = true; clearTimeout(t); URL.revokeObjectURL(url); res(u); }
+        var t = setTimeout(function () { fin(null); }, 6000);
+        v.onloadedmetadata = function () { v.currentTime = Math.min(0.5, (v.duration || 1) / 2); };
+        v.onseeked = function () {
+          try {
+            var c = document.createElement('canvas');
+            c.width = 192; c.height = Math.round(192 * (v.videoHeight / v.videoWidth)) || 108;
+            c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+            fin(c.toDataURL('image/jpeg', 0.6));
+          } catch (e) { fin(null); }
+        };
+        v.onerror = function () { fin(null); };
+        v.src = url;
+      });
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // New session: pick two clips, club, faults -> saved into a dated folder
+  // ------------------------------------------------------------------
+  function autoAssign(items) {
+    // Glen films face-on first and down-the-line second, so by time:
+    // the older of the two newest clips is face-on, the newer is down-the-line.
+    items.forEach(function (it) { it.role = 'skip'; });
+    var sorted = items.slice().sort(function (a, b) { return a.mod - b.mod; });
+    if (sorted.length === 1) sorted[0].role = 'fo';
+    else if (sorted.length >= 2) {
+      sorted[sorted.length - 2].role = 'fo';
+      sorted[sorted.length - 1].role = 'dtl';
+    }
+  }
+
+  async function showNewSession() {
+    cleanup(); state.view = 'newSession';
+    window.scrollTo(0, 0);
+    app.innerHTML = '<p class="muted">Looking for new videos&hellip;</p>';
+    var inbox = [];
+    try { inbox = await inboxVideos(); } catch (e) {}
+    state.ns = { picked: [], inbox: inbox, dateTouched: false, date: todayStr(), club: '', busy: false };
+    autoAssign(inbox);
+    renderNewSession('');
+  }
+
+  function nsItems() { return state.ns.picked.length ? state.ns.picked : state.ns.inbox; }
+
+  function renderNewSession(msg) {
+    var ns = state.ns, m = state.student.meta;
+    var items = nsItems();
+    var h = '<button class="back" id="backBtn" type="button">&larr; ' + esc(m.name) + '</button>';
+    h += '<h2>New session &mdash; ' + esc(m.name) + '</h2>';
+    if (msg) h += '<div class="notice">' + esc(msg) + '</div>';
+
+    h += '<div class="card"><h3>1. The two videos</h3>' +
+      '<div class="btn-row"><button class="btn btn-lg" id="pickBtn" type="button">Choose videos&hellip;</button>' +
+      '<button class="btn btn-secondary btn-lg" id="refreshInbox" type="button">Check Inbox folder</button></div>' +
+      '<input type="file" id="pickInput" accept="video/*" multiple hidden>';
+    if (!items.length) {
+      h += '<p class="muted">No videos chosen yet. Tap &ldquo;Choose videos&rdquo; and pick the two newest clips.</p>';
+    } else {
+      h += '<p class="small">' + (ns.picked.length ? 'Chosen videos' : 'Waiting in your Inbox folder') +
+        '. The older of the two newest clips is set as Face-On, the newer as Down-the-Line. Change them here if that&rsquo;s wrong.</p>';
+      items.forEach(function (it, i) {
+        h += '<div class="file-row"><div><div class="fn">' + esc(it.name) + '</div>' +
+          '<div class="fm">' + esc(fmtSize(it.size)) + ' &middot; ' + esc(new Date(it.mod).toLocaleString()) + '</div></div>' +
+          '<select class="role-sel" data-i="' + i + '">' +
+          '<option value="skip"' + (it.role === 'skip' ? ' selected' : '') + '>Don&rsquo;t use</option>' +
+          '<option value="fo"' + (it.role === 'fo' ? ' selected' : '') + '>Face-On</option>' +
+          '<option value="dtl"' + (it.role === 'dtl' ? ' selected' : '') + '>Down-the-Line</option></select></div>';
+      });
+    }
+    h += '<details style="margin-top:8px;"><summary class="small muted" style="cursor:pointer;">Can&rsquo;t see the phone&rsquo;s videos?</summary>' +
+      '<p class="small" style="margin-top:8px;">Drag the two clips from the phone into the <b>_Inbox</b> folder inside your student folder (in the Files app), ' +
+      'then tap &ldquo;Check Inbox folder&rdquo;.</p></details></div>';
+
+    h += '<div class="card"><h3>2. Club and date</h3><div class="grid2">' +
+      '<div class="field"><label class="lbl" for="nsClub">Club</label><input type="text" id="nsClub" placeholder="e.g. 7-iron" value="' + esc(ns.club) + '"></div>' +
+      '<div class="field"><label class="lbl" for="nsDate">Date</label><input type="date" id="nsDate" value="' + esc(ns.date) + '"></div></div></div>';
+
+    h += '<div class="card"><h3>3. Top 3 faults today</h3><p class="small">Pre-filled from last time. Change anything that has moved on.</p>' +
+      faultInputsHtml(m.faults, 'nsFault', false) + '</div>';
+
+    var anyInbox = items.some(function (it) { return it.fromInbox && it.role !== 'skip'; });
+    if (anyInbox) h += '<label class="small" style="display:block;margin-bottom:14px;"><input type="checkbox" id="rmInbox" checked> Remove the clips from the Inbox after saving</label>';
+
+    h += '<button class="btn btn-lg" id="saveSession" type="button"' + (ns.busy ? ' disabled' : '') + '>Save session</button>' +
+      '<div class="hint" id="nsStatus"></div>';
+    app.innerHTML = h;
+
+    $('backBtn').onclick = function () { renderStudent(); };
+    $('pickBtn').onclick = function () { $('pickInput').click(); };
+    $('pickInput').onchange = function () {
+      var files = Array.prototype.slice.call(this.files || []);
+      if (!files.length) return;
+      captureForm();
+      ns.picked = files.map(function (f) { return { file: f, name: f.name, size: f.size, mod: clipTime(f.name, f.lastModified), fromInbox: false, role: 'skip' }; });
+      autoAssign(ns.picked);
+      if (!ns.dateTouched) {
+        var newest = ns.picked.reduce(function (a, b) { return b.mod > a.mod ? b : a; });
+        ns.date = dateStr(new Date(newest.mod));
+      }
+      renderNewSession('');
+    };
+    $('refreshInbox').onclick = async function () {
+      captureForm();
+      try { ns.inbox = await inboxVideos(); autoAssign(ns.inbox); ns.picked = []; } catch (e) {}
+      renderNewSession(ns.inbox.length ? '' : 'The Inbox folder is empty.');
+    };
+    Array.prototype.forEach.call(document.querySelectorAll('.role-sel'), function (sel) {
+      sel.onchange = function () { nsItems()[parseInt(sel.getAttribute('data-i'), 10)].role = sel.value; };
+    });
+    $('nsDate').onchange = function () { ns.dateTouched = true; };
+    $('saveSession').onclick = saveNewSession;
+  }
+
+  function captureForm() {
+    var ns = state.ns;
+    if ($('nsClub')) ns.club = $('nsClub').value;
+    if ($('nsDate') && $('nsDate').value) ns.date = $('nsDate').value;
+  }
+
+  function setStatus(t) { var el = $('nsStatus'); if (el) el.textContent = t; }
+
+  async function saveNewSession() {
+    var ns = state.ns, st = state.student;
+    captureForm();
+    var items = nsItems();
+    var fo = items.filter(function (it) { return it.role === 'fo'; });
+    var dtl = items.filter(function (it) { return it.role === 'dtl'; });
+    if (fo.length > 1 || dtl.length > 1) { renderNewSession('Only one clip can be Face-On and one Down-the-Line.'); return; }
+    if (!fo.length && !dtl.length) { renderNewSession('Choose at least one video first.'); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ns.date)) { renderNewSession('Please pick a date.'); return; }
+
+    var faults = [0, 1, 2].map(function (i) { return $('nsFault' + i).value.trim(); });
+    var removeFromInbox = $('rmInbox') ? $('rmInbox').checked : false;
+    $('saveSession').disabled = true; ns.busy = true;
+
+    try {
+      var folder = ns.date, n = 2;
+      while (await dirExists(st.dir, folder)) { folder = ns.date + '_' + n; n++; }
+      var dir = await st.dir.getDirectoryHandle(folder, { create: true });
+      var videos = {};
+      var jobs = [];
+      if (fo.length) jobs.push({ it: fo[0], base: 'face-on', key: 'faceOn' });
+      if (dtl.length) jobs.push({ it: dtl[0], base: 'down-the-line', key: 'downTheLine' });
+
+      for (var i = 0; i < jobs.length; i++) {
+        var j = jobs[i];
+        setStatus('Copying video ' + (i + 1) + ' of ' + jobs.length + '… (big files take a moment)');
+        var file = j.it.file || await j.it.handle.getFile();
+        var extM = /\.[A-Za-z0-9]+$/.exec(j.it.name);
+        var destName = j.base + (extM ? extM[0].toLowerCase() : '.mp4');
+        await copyFile(file, dir, destName);
+        videos[j.key] = destName;
+        j.copied = true;
+      }
+
+      await writeJson(dir, 'session.json', {
+        date: ns.date, club: ns.club.trim(), faults: faults, notes: '',
+        videos: videos, createdAt: new Date().toISOString()
+      });
+      st.meta.faults = faults;
+      await saveStudentMeta();
+
+      if (removeFromInbox) {
+        for (var k = 0; k < jobs.length; k++) {
+          if (jobs[k].it.fromInbox && jobs[k].copied) {
+            try { await state.inbox.removeEntry(jobs[k].it.name); } catch (e) {}
+          }
+        }
+      }
+
+      state.sessions = await loadSessions(st.dir);
+      var idx = state.sessions.findIndex(function (s) { return s.name === folder; });
+      ns.busy = false;
+      toast('Session saved.');
+      await showSession(idx >= 0 ? idx : 0);
+    } catch (e) {
+      ns.busy = false;
+      renderNewSession('Could not save: ' + (e.message || e) +
+        '. If the video came from the phone, copy it into the Inbox folder and try again from there.');
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Session view: this session next to the previous one
+  // ------------------------------------------------------------------
+  function defaultCompare(idx, angle) {
+    for (var i = idx + 1; i < state.sessions.length; i++) if (state.sessions[i].vids[angle]) return i;
+    return null;
+  }
+
+  async function showSession(idx) {
+    var s = state.sessions[idx];
+    if (!s) return;
+    state.sessionIdx = idx;
+    state.angle = s.vids.fo ? 'fo' : 'dtl';
+    state.compareIdx = defaultCompare(idx, state.angle);
+    await renderSession();
+  }
+
+  async function renderSession() {
+    cleanup(); state.view = 'session';
+    window.scrollTo(0, 0);
+    var idx = state.sessionIdx, s = state.sessions[idx], angle = state.angle, st = state.student;
+    var cmpIdx = state.compareIdx;
+    var cmp = cmpIdx != null ? state.sessions[cmpIdx] : null;
+    if (cmp && !cmp.vids[angle]) { cmp = null; state.compareIdx = null; }
+    var angleName = angle === 'fo' ? 'Face-On' : 'Down-the-Line';
+
+    var urls = [];
+    try {
+      if (cmp) urls.push({ url: URL.createObjectURL(await cmp.vids[angle].getFile()), label: prettyDate(cmp.name) + (cmp.meta.club ? ' · ' + cmp.meta.club : ''), dir: cmp.dir, angle: angle });
+      urls.push({ url: URL.createObjectURL(await s.vids[angle].getFile()), label: prettyDate(s.name) + (s.meta.club ? ' · ' + s.meta.club : ''), dir: s.dir, angle: angle });
+    } catch (e) {
+      app.innerHTML = '<div class="card"><h2>Couldn&rsquo;t open the video</h2><p>' + esc(e.message || e) + '</p>' +
+        '<button class="btn" id="backBtn" type="button">Back</button></div>';
+      $('backBtn').onclick = renderStudent;
+      return;
+    }
+    urls.forEach(function (u) { state.urls.push(u.url); });
+
+    var h = '<button class="back" id="backBtn" type="button">&larr; ' + esc(st.meta.name) + '</button>';
+    h += '<h2>' + esc(st.meta.name) + ' &mdash; ' + esc(prettyDate(s.name)) + (s.meta.club ? ' &middot; ' + esc(s.meta.club) : '') + '</h2>';
+
+    h += '<div class="card">';
+    h += '<div class="tabs"><button class="tab' + (angle === 'fo' ? ' active' : '') + '" id="tabFO" type="button"' + (hasAngleAnywhere('fo') ? '' : ' disabled') + '>Face-On</button>' +
+      '<button class="tab' + (angle === 'dtl' ? ' active' : '') + '" id="tabDTL" type="button"' + (hasAngleAnywhere('dtl') ? '' : ' disabled') + '>Down-the-Line</button></div>';
+    h += '<div class="cmp-bar"><label class="small muted" for="cmpSel">Compare with:</label><select id="cmpSel"><option value="">Nothing (just this session)</option>';
+    state.sessions.forEach(function (o, i) {
+      if (i === idx || !o.vids[angle]) return;
+      h += '<option value="' + i + '"' + (i === cmpIdx ? ' selected' : '') + '>' + esc(prettyDate(o.name)) + (o.meta.club ? ' · ' + esc(o.meta.club) : '') + '</option>';
+    });
+    h += '</select></div>';
+
+    h += '<div class="players ' + (cmp ? 'two' : '') + '">';
+    urls.forEach(function (u, i) {
+      h += '<div class="pl"><div class="pl-label">' + esc(u.label) + ' &middot; ' + angleName + '</div>' +
+        '<div class="tools"><button class="tbtn t-draw" type="button">&#9998; Draw</button>' +
+        '<button class="tbtn t-guides" type="button">&#10010; Guides</button>' +
+        '<button class="tbtn t-flip" type="button">&#8644; Flip</button>' +
+        '<button class="tbtn t-frame" type="button">&#128247; Save frame</button></div>' +
+        '<div class="drawbar" hidden>' +
+        '<button class="tbtn dt active" data-tool="line" type="button">Line</button>' +
+        '<button class="tbtn dt" data-tool="freehand" type="button">Freehand</button>' +
+        '<button class="tbtn dt" data-tool="angle" type="button">Angle</button>' +
+        '<span class="sw active" data-color="#E0A526" style="background:#E0A526"></span>' +
+        '<span class="sw" data-color="#39E58C" style="background:#39E58C"></span>' +
+        '<span class="sw" data-color="#FF4D4D" style="background:#FF4D4D"></span>' +
+        '<span class="sw" data-color="#FFFFFF" style="background:#FFFFFF"></span>' +
+        '<button class="tbtn t-undo" type="button">Undo</button>' +
+        '<button class="tbtn t-clear" type="button">Clear</button>' +
+        '<span class="small muted dhint">Drag to draw a line.</span></div>' +
+        '<div class="vwrap"><video playsinline muted preload="metadata" data-i="' + i + '"></video>' +
+        '<canvas class="dcv"></canvas><div class="guide gv" hidden></div><div class="guide gh" hidden></div></div>' +
+        '<div class="scrub"><input type="range" min="0" max="1" step="0.01" value="0"><span class="ptime">0.0s / 0.0s</span></div></div>';
+    });
+    h += '</div>';
+
+    h += '<div class="ctrls"><button class="cbtn" id="toStart" type="button">&#9198; Start</button>' +
+      '<button class="cbtn" id="playAll" type="button">&#9654; ' + (cmp ? 'Play both' : 'Play') + '</button>' +
+      '<button class="cbtn" id="stepBack" type="button">&#10094; Frame</button>' +
+      '<button class="cbtn" id="stepFwd" type="button">Frame &#10095;</button>' +
+      '<div class="speed"><button data-speed="0.25" type="button">0.25x</button><button data-speed="0.5" type="button">0.5x</button><button class="active" data-speed="1" type="button">1x</button></div></div>';
+    if (cmp) h += '<p class="hint">Each video has its own bar. Line both up at address, then tap Play both.</p>';
+    else if (!s.vids.fo && !s.vids.dtl) h += '';
+    else if (state.sessions.length > 1 && !defaultCompare(idx, angle)) h += '<p class="hint">No earlier session with this angle to compare with yet.</p>';
+    h += '</div>';
+
+    var faults = (s.meta.faults || []).filter(Boolean);
+    h += '<div class="card"><h3>Faults that day</h3>' +
+      (faults.length ? '<ol style="margin:0 0 14px;padding-left:20px;color:var(--text);">' + faults.map(function (f) { return '<li>' + esc(f) + '</li>'; }).join('') + '</ol>' : '<p class="muted">None recorded.</p>') +
+      '<label class="lbl" for="notes">Notes</label><textarea id="notes" placeholder="Anything to remember for next time">' + esc(s.meta.notes || '') + '</textarea>' +
+      '<div class="small ok" id="notesSaved" style="min-height:20px;margin-top:6px;"></div></div>';
+    app.innerHTML = h;
+
+    $('backBtn').onclick = async function () { cleanup(); renderStudent(); };
+    $('tabFO').onclick = function () { switchAngle('fo'); };
+    $('tabDTL').onclick = function () { switchAngle('dtl'); };
+    $('cmpSel').onchange = function () {
+      state.compareIdx = this.value === '' ? null : parseInt(this.value, 10);
+      renderSession();
+    };
+    $('notes').addEventListener('blur', async function () {
+      var v = this.value;
+      if (v === (s.meta.notes || '')) return;
+      s.meta.notes = v;
+      try {
+        var meta = (await readJson(s.dir, 'session.json')) || {};
+        meta.notes = v; meta.date = meta.date || s.name.slice(0, 10);
+        await writeJson(s.dir, 'session.json', meta);
+        $('notesSaved').textContent = 'Saved ✓';
+      } catch (e) { $('notesSaved').textContent = 'Could not save notes'; }
+    });
+    bindPlayers(urls);
+  }
+
+  function hasAngleAnywhere(a) { return state.sessions[state.sessionIdx].vids[a] !== null; }
+
+  function switchAngle(a) {
+    if (!state.sessions[state.sessionIdx].vids[a]) return;
+    state.angle = a;
+    state.compareIdx = defaultCompare(state.sessionIdx, a);
+    renderSession();
+  }
+
+  // Per-video review tools: draw (line / freehand / angle), guide lines, flip, save frame.
+  // Strokes are stored as fractions of the box (0..1) so they survive resizing.
+  function attachTools(el, v, info) {
+    var wrap = el.querySelector('.vwrap'), cv = el.querySelector('.dcv'), ctx = cv.getContext('2d');
+    var bar = el.querySelector('.drawbar'), hint = el.querySelector('.dhint');
+    var btnDraw = el.querySelector('.t-draw'), btnGuides = el.querySelector('.t-guides');
+    var btnFlip = el.querySelector('.t-flip'), btnFrame = el.querySelector('.t-frame');
+    var gv = el.querySelector('.gv'), gh = el.querySelector('.gh');
+    var strokes = [], active = null, anglePts = [], tool = 'line', color = '#E0A526', drawOn = false, flipped = false;
+    var HINTS = { line: 'Drag to draw a line.', freehand: 'Drag to draw freely.', angle: 'Tap 3 points: end, corner, end.' };
+
+    function size() {
+      var w = wrap.clientWidth, h = wrap.clientHeight;
+      if (!w || !h) return;
+      cv.width = w; cv.height = h; redraw();
+    }
+    function P(s, p) { return { x: p.x * cv.width, y: p.y * cv.height }; }
+    function paint(s) {
+      ctx.strokeStyle = s.color; ctx.fillStyle = s.color; ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      var pts = s.points.map(function (p) { return P(s, p); });
+      if (s.tool === 'line') {
+        ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(pts[1].x, pts[1].y); ctx.stroke();
+      } else if (s.tool === 'angle' && pts.length === 3) {
+        var a = pts[0], c = pts[1], b = pts[2];
+        ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(a.x, a.y); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        ctx.beginPath(); ctx.arc(c.x, c.y, 4, 0, Math.PI * 2); ctx.fill();
+        var v1 = { x: a.x - c.x, y: a.y - c.y }, v2 = { x: b.x - c.x, y: b.y - c.y };
+        var m1 = Math.hypot(v1.x, v1.y), m2 = Math.hypot(v2.x, v2.y), deg = 0;
+        if (m1 > 0 && m2 > 0) deg = Math.round(Math.acos(Math.max(-1, Math.min(1, (v1.x * v2.x + v1.y * v2.y) / (m1 * m2)))) * 180 / Math.PI);
+        ctx.font = 'bold 16px Inter, sans-serif';
+        ctx.fillStyle = '#1A1D21'; ctx.fillText(deg + '°', c.x + 11, c.y - 9);
+        ctx.fillStyle = s.color; ctx.fillText(deg + '°', c.x + 10, c.y - 10);
+      } else if (s.tool === 'freehand' && pts.length > 1) {
+        ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
+        for (var i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+        ctx.stroke();
+      } else if (s.tool === 'angle') {
+        pts.forEach(function (p) { ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2); ctx.fill(); });
+      }
+    }
+    function redraw() {
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      strokes.forEach(paint);
+      if (active) paint(active);
+      if (tool === 'angle' && anglePts.length) paint({ tool: 'angle', color: color, points: anglePts });
+    }
+    function pt(e) {
+      var r = cv.getBoundingClientRect();
+      return { x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)) };
+    }
+    cv.addEventListener('pointerdown', function (e) {
+      if (!drawOn) return;
+      e.preventDefault();
+      var p = pt(e);
+      if (tool === 'angle') {
+        anglePts.push(p);
+        if (anglePts.length === 3) { strokes.push({ tool: 'angle', color: color, points: anglePts.slice() }); anglePts = []; }
+        redraw(); return;
+      }
+      active = { tool: tool, color: color, points: tool === 'line' ? [p, p] : [p] };
+      try { cv.setPointerCapture(e.pointerId); } catch (x) {}
+    });
+    cv.addEventListener('pointermove', function (e) {
+      if (!drawOn || !active) return;
+      var p = pt(e);
+      if (tool === 'line') active.points[1] = p; else active.points.push(p);
+      redraw();
+    });
+    function end() { if (!active) return; strokes.push(active); active = null; redraw(); }
+    cv.addEventListener('pointerup', end);
+    cv.addEventListener('pointercancel', end);
+
+    btnDraw.onclick = function () {
+      drawOn = !drawOn; anglePts = [];
+      btnDraw.classList.toggle('active', drawOn);
+      bar.hidden = !drawOn; cv.classList.toggle('on', drawOn);
+      if (drawOn) v.pause();
+      redraw();
+    };
+    Array.prototype.forEach.call(bar.querySelectorAll('.dt'), function (b) {
+      b.onclick = function () {
+        tool = b.getAttribute('data-tool'); anglePts = [];
+        Array.prototype.forEach.call(bar.querySelectorAll('.dt'), function (o) { o.classList.toggle('active', o === b); });
+        hint.textContent = HINTS[tool]; redraw();
+      };
+    });
+    Array.prototype.forEach.call(bar.querySelectorAll('.sw'), function (b) {
+      b.onclick = function () {
+        color = b.getAttribute('data-color');
+        Array.prototype.forEach.call(bar.querySelectorAll('.sw'), function (o) { o.classList.toggle('active', o === b); });
+      };
+    });
+    el.querySelector('.t-undo').onclick = function () { if (anglePts.length) anglePts.pop(); else strokes.pop(); redraw(); };
+    el.querySelector('.t-clear').onclick = function () { strokes = []; active = null; anglePts = []; redraw(); };
+
+    // Guide lines: one vertical, one horizontal, both draggable.
+    function dragGuide(g, axis) {
+      var on = false;
+      g.addEventListener('pointerdown', function (e) { on = true; try { g.setPointerCapture(e.pointerId); } catch (x) {} });
+      g.addEventListener('pointermove', function (e) {
+        if (!on) return;
+        var r = wrap.getBoundingClientRect();
+        if (axis === 'x') g.style.left = Math.max(0, Math.min(100, (e.clientX - r.left) / r.width * 100)) + '%';
+        else g.style.top = Math.max(0, Math.min(100, (e.clientY - r.top) / r.height * 100)) + '%';
+      });
+      g.addEventListener('pointerup', function () { on = false; });
+      g.addEventListener('pointercancel', function () { on = false; });
+    }
+    dragGuide(gv, 'x'); dragGuide(gh, 'y');
+    btnGuides.onclick = function () {
+      var show = gv.hidden;
+      gv.hidden = !show; gh.hidden = !show;
+      btnGuides.classList.toggle('active', show);
+    };
+
+    btnFlip.onclick = function () {
+      flipped = !flipped;
+      v.classList.toggle('flipped', flipped);
+      btnFlip.classList.toggle('active', flipped);
+      // Drawings would end up on the wrong side of the golfer, so start them over.
+      strokes = []; active = null; anglePts = []; redraw();
+    };
+
+    // Save frame: the picture exactly as shown (video + drawing) into the session's "frames" folder.
+    btnFrame.onclick = async function () {
+      var vw = v.videoWidth, vh = v.videoHeight;
+      if (!vw || !vh) { toast('Video is still loading.'); return; }
+      try {
+        var out = document.createElement('canvas'); out.width = vw; out.height = vh;
+        var o = out.getContext('2d');
+        if (flipped) { o.translate(vw, 0); o.scale(-1, 1); }
+        o.drawImage(v, 0, 0, vw, vh);
+        o.setTransform(1, 0, 0, 1, 0, 0);
+        if (cv.width) o.drawImage(cv, 0, 0, cv.width, cv.height, 0, 0, vw, vh);
+        var blob = await new Promise(function (res) { out.toBlob(res, 'image/png'); });
+        var fdir = await info.dir.getDirectoryHandle('frames', { create: true });
+        var base = (info.angle === 'fo' ? 'face-on' : 'down-the-line') + '_' + v.currentTime.toFixed(2) + 's', name = base + '.png', n = 2;
+        while (await fileExists(fdir, name)) { name = base + '_' + n + '.png'; n++; }
+        var fh = await fdir.getFileHandle(name, { create: true });
+        var w = await fh.createWritable(); await w.write(blob); await w.close();
+        toast('Frame saved in this session’s folder (frames/' + name + ').');
+      } catch (e) { toast('Could not save the frame: ' + (e.message || e)); }
+    };
+
+    if (window.ResizeObserver) new ResizeObserver(size).observe(wrap);
+    v.addEventListener('loadedmetadata', size);
+    size();
+  }
+
+  async function fileExists(dir, name) {
+    try { await dir.getFileHandle(name); return true; } catch (e) { return false; }
+  }
+
+  function bindPlayers(urls) {
+    var players = [];
+    Array.prototype.forEach.call(document.querySelectorAll('.pl'), function (el, i) {
+      var v = el.querySelector('video'), r = el.querySelector('input[type=range]'), t = el.querySelector('.ptime');
+      var p = { v: v, r: r, t: t };
+      players.push(p);
+      function upd() {
+        if (!isFinite(v.duration)) return;
+        r.max = v.duration; r.value = v.currentTime;
+        t.textContent = fmtT(v.currentTime) + ' / ' + fmtT(v.duration);
+      }
+      v.addEventListener('loadedmetadata', upd);
+      v.addEventListener('loadedmetadata', function () {
+        // Shape the box to the clip (tall phone clips, wide clips, anything between).
+        if (v.videoWidth && v.videoHeight) {
+          el.querySelector('.vwrap').style.setProperty('--r', (v.videoWidth / v.videoHeight).toFixed(4));
+        }
+        // Some browsers leave the box black until playback starts; a tiny seek paints frame one.
+        if (v.currentTime === 0 && v.paused) v.currentTime = 0.001;
+      });
+      v.preload = 'auto';
+      v.addEventListener('timeupdate', upd);
+      v.addEventListener('seeked', upd);
+      v.addEventListener('play', refreshPlay);
+      v.addEventListener('pause', refreshPlay);
+      v.addEventListener('ended', refreshPlay);
+      r.addEventListener('input', function () { v.pause(); v.currentTime = parseFloat(r.value); });
+      attachTools(el, v, urls[i]);
+      v.src = urls[i].url;
+    });
+    var playBtn = $('playAll');
+    var two = players.length > 1;
+    function anyPlaying() { return players.some(function (p) { return !p.v.paused && !p.v.ended; }); }
+    function refreshPlay() { playBtn.innerHTML = (anyPlaying() ? '&#10073;&#10073; Pause' : '&#9654; ' + (two ? 'Play both' : 'Play')) + (anyPlaying() && two ? ' both' : ''); }
+    playBtn.onclick = function () {
+      if (anyPlaying()) { players.forEach(function (p) { p.v.pause(); }); return; }
+      players.forEach(function (p) {
+        if (p.v.ended || (isFinite(p.v.duration) && p.v.currentTime >= p.v.duration - 0.05)) p.v.currentTime = 0;
+        p.v.play();
+      });
+    };
+    $('toStart').onclick = function () { players.forEach(function (p) { p.v.pause(); p.v.currentTime = 0; }); };
+    function step(d) {
+      players.forEach(function (p) {
+        p.v.pause();
+        var dur = p.v.duration || 0;
+        p.v.currentTime = Math.max(0, Math.min(dur, p.v.currentTime + d));
+      });
+    }
+    $('stepBack').onclick = function () { step(-FRAME_STEP); };
+    $('stepFwd').onclick = function () { step(FRAME_STEP); };
+    var speedBtns = document.querySelectorAll('.speed button');
+    Array.prototype.forEach.call(speedBtns, function (b) {
+      b.onclick = function () {
+        var sp = parseFloat(b.getAttribute('data-speed'));
+        players.forEach(function (p) { p.v.playbackRate = sp; });
+        Array.prototype.forEach.call(speedBtns, function (x) { x.classList.remove('active'); });
+        b.classList.add('active');
+      };
+    });
+  }
+
+  start();
+})();
