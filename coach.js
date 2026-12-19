@@ -570,8 +570,8 @@
         '<li><b>Unlock the phone</b> and plug it in with the cable.</li>' +
         '<li>On the phone, <b>pull down from the top</b> of the screen. Tap the <b>USB</b> message and choose <b>File transfer</b>.' +
         '<span class="sub">If it asks &ldquo;Allow access to phone data?&rdquo; tap Allow.</span></li>' +
-        '<li>Click <b>Choose videos&hellip;</b> above. A window opens.</li>' +
-        '<li>In that window, click <b>This PC</b> on the left, then <b>your phone</b>, then <b>Internal storage</b>, <b>DCIM</b>, <b>Camera</b>.</li>' +
+        '<li>Click <b>Choose videos&hellip;</b> above. A window opens, usually where you picked last time.</li>' +
+        '<li>If you don&rsquo;t see the new videos, click <b>This PC</b> on the left, then <b>your phone</b>, then <b>Internal storage</b>, <b>DCIM</b>, <b>Camera</b>.</li>' +
         '<li>Click the words <b>Date modified</b> at the top so the newest videos come first. Click the first video, hold the <b>Ctrl</b> key, click the second, then click <b>Open</b>.</li>' +
         '</ol></div>';
     } else {
@@ -605,9 +605,7 @@
     app.innerHTML = h;
 
     $('backBtn').onclick = function () { renderStudent(); };
-    $('pickBtn').onclick = function () { $('pickInput').click(); };
-    $('pickInput').onchange = function () {
-      var files = Array.prototype.slice.call(this.files || []);
+    function usePicked(files) {
       if (!files.length) return;
       captureForm();
       ns.picked = files.map(function (f) { return { file: f, name: f.name, size: f.size, mod: clipTime(f.name, f.lastModified), fromInbox: false, role: 'skip' }; });
@@ -617,7 +615,27 @@
         ns.date = dateStr(new Date(newest.mod));
       }
       renderNewSession('');
+    }
+    // Chrome/Edge remember the last folder used with this id, so after the first time the
+    // window opens right where the videos are. The first time it starts in the _Inbox folder.
+    $('pickBtn').onclick = async function () {
+      if (!window.showOpenFilePicker) { $('pickInput').click(); return; }
+      try {
+        var opts = {
+          id: 'swing-videos', multiple: true,
+          types: [{ description: 'Videos', accept: { 'video/*': ['.mp4', '.mov', '.m4v', '.3gp', '.webm'] } }]
+        };
+        if (state.inbox) opts.startIn = state.inbox;
+        var hs = await window.showOpenFilePicker(opts);
+        var files = [];
+        for (var i = 0; i < hs.length; i++) files.push(await hs[i].getFile());
+        usePicked(files);
+      } catch (e) {
+        if (e && e.name === 'AbortError') return;
+        $('pickInput').click();
+      }
     };
+    $('pickInput').onchange = function () { usePicked(Array.prototype.slice.call(this.files || [])); };
     $('refreshInbox').onclick = async function () {
       captureForm();
       try { ns.inbox = await inboxVideos(); autoAssign(ns.inbox); ns.picked = []; } catch (e) {}
