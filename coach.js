@@ -566,7 +566,14 @@
       '<button class="btn btn-secondary btn-lg" id="refreshInbox" type="button">Check Inbox folder</button></div>' +
       '<input type="file" id="pickInput" accept="video/*" multiple hidden>';
     if (!items.length) {
-      h += '<p class="muted">No videos chosen yet. Tap &ldquo;Choose videos&rdquo; and pick the two newest clips.</p>';
+      h += '<div class="howto"><div class="ht">How to get the videos from the phone</div><ol>' +
+        '<li><b>Unlock the phone</b> and plug it in with the cable.</li>' +
+        '<li>On the phone, <b>pull down from the top</b> of the screen. Tap the <b>USB</b> message and choose <b>File transfer</b>.' +
+        '<span class="sub">If it asks &ldquo;Allow access to phone data?&rdquo; tap Allow.</span></li>' +
+        '<li>Click <b>Choose videos&hellip;</b> above. A window opens.</li>' +
+        '<li>In that window, click <b>This PC</b> on the left, then <b>your phone</b>, then <b>Internal storage</b>, <b>DCIM</b>, <b>Camera</b>.</li>' +
+        '<li>Click the words <b>Date modified</b> at the top so the newest videos come first. Click the first video, hold the <b>Ctrl</b> key, click the second, then click <b>Open</b>.</li>' +
+        '</ol></div>';
     } else {
       h += '<p class="small">' + (ns.picked.length ? 'Chosen videos' : 'Waiting in your Inbox folder') +
         '. The older of the two newest clips is set as Face-On, the newer as Down-the-Line. Change them here if that&rsquo;s wrong.</p>';
@@ -580,7 +587,7 @@
       });
     }
     h += '<details style="margin-top:8px;"><summary class="small muted" style="cursor:pointer;">Can&rsquo;t see the phone&rsquo;s videos?</summary>' +
-      '<p class="small" style="margin-top:8px;">Drag the two clips from the phone into the <b>_Inbox</b> folder inside your student folder (in the Files app), ' +
+      '<p class="small" style="margin-top:8px;">Drag the two clips from the phone into the <b>_Inbox</b> folder inside your student folder (in File Explorer), ' +
       'then tap &ldquo;Check Inbox folder&rdquo;.</p></details></div>';
 
     h += '<div class="card"><h3>2. Club and date</h3><div class="grid2">' +
