@@ -312,8 +312,25 @@
     }
   }
 
+  // Folder (in the Windows Videos library) where the phone's videos are copied.
+  var VIDEO_FOLDER = 'Test Videos';
+
+  function phoneStepsHtml() {
+    return '<ol>' +
+      '<li><b>Unlock the phone</b> and plug it in with the cable.</li>' +
+      '<li>On the phone, <b>pull down from the top</b> of the screen. Tap the <b>USB</b> message and choose <b>File transfer</b>.' +
+      '<span class="sub">If it asks &ldquo;Allow access to phone data?&rdquo; tap Allow.</span></li>' +
+      '<li>On the laptop, open <b>File Explorer</b> (the yellow folder at the bottom of the screen). Click <b>your phone</b> on the left, then <b>Internal storage</b>, <b>DCIM</b>, <b>Camera</b>.</li>' +
+      '<li>Click the words <b>Date modified</b> at the top so the newest videos come first. Click the first video, hold the <b>Ctrl</b> key, and click the second.</li>' +
+      '<li><b>Drag</b> the two videos onto <b>' + esc(VIDEO_FOLDER) + '</b> in the list on the left.' +
+      '<span class="sub">The videos stay on the phone too.</span></li>' +
+      '<li>Come back here. Click the student, then <b>+ New session</b>, then <b>Choose videos&hellip;</b> The window opens in <b>' + esc(VIDEO_FOLDER) + '</b>. Click the first video, hold <b>Ctrl</b>, click the second, then click <b>Open</b>.</li>' +
+      '</ol>';
+  }
+
   function renderStudents(waiting) {
     var h = '<h2>Students</h2>';
+    h += '<details class="howto" id="phoneTips"><summary>Phone tips &mdash; how to get videos from the phone</summary>' + phoneStepsHtml() + '</details>';
     if (waiting) h += '<p class="ok">' + waiting + ' video' + (waiting === 1 ? '' : 's') + ' waiting in your Inbox folder.</p>';
     h += '<div class="btn-row"><button class="btn btn-lg" id="newStudentBtn" type="button">+ New student</button></div>';
     h += '<div class="card" id="newStudentForm" hidden><h3>New student</h3>' +
@@ -566,14 +583,7 @@
       '<button class="btn btn-secondary btn-lg" id="refreshInbox" type="button">Check Inbox folder</button></div>' +
       '<input type="file" id="pickInput" accept="video/*" multiple hidden>';
     if (!items.length) {
-      h += '<div class="howto"><div class="ht">How to get the videos from the phone</div><ol>' +
-        '<li><b>Unlock the phone</b> and plug it in with the cable.</li>' +
-        '<li>On the phone, <b>pull down from the top</b> of the screen. Tap the <b>USB</b> message and choose <b>File transfer</b>.' +
-        '<span class="sub">If it asks &ldquo;Allow access to phone data?&rdquo; tap Allow.</span></li>' +
-        '<li>Click <b>Choose videos&hellip;</b> above. A window opens, usually where you picked last time.</li>' +
-        '<li>If you don&rsquo;t see the new videos, click <b>This PC</b> on the left, then <b>your phone</b>, then <b>Internal storage</b>, <b>DCIM</b>, <b>Camera</b>.</li>' +
-        '<li>Click the words <b>Date modified</b> at the top so the newest videos come first. Click the first video, hold the <b>Ctrl</b> key, click the second, then click <b>Open</b>.</li>' +
-        '</ol></div>';
+      h += '<div class="howto"><div class="ht">How to get the videos from the phone</div>' + phoneStepsHtml() + '</div>';
     } else {
       h += '<p class="small">' + (ns.picked.length ? 'Chosen videos' : 'Waiting in your Inbox folder') +
         '. The older of the two newest clips is set as Face-On, the newer as Down-the-Line. Change them here if that&rsquo;s wrong.</p>';
