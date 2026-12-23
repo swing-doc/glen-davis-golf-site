@@ -483,7 +483,7 @@
 
     $('backBtn').onclick = showStudents;
     $('newSessionBtn').onclick = showNewSession;
-    var cl = $('compareLatestBtn'); if (cl) cl.onclick = function () { showSession(0); };
+    var cl = $('compareLatestBtn'); if (cl) cl.onclick = function () { showSession(0, true); };
 
     for (var i = 0; i < 3; i++) (function (idx) {
       $('fault' + idx).addEventListener('change', async function () {
@@ -743,11 +743,13 @@
     return null;
   }
 
-  async function showSession(idx) {
+  async function showSession(idx, wantCompare) {
     var s = state.sessions[idx];
     if (!s) return;
     state.sessionIdx = idx;
-    state.angle = s.vids.fo ? 'fo' : 'dtl';
+    // A session with both clips opens with the two angles side by side,
+    // unless the person asked to compare with the previous session.
+    state.angle = (s.vids.fo && s.vids.dtl && !wantCompare) ? 'both' : (s.vids.fo ? 'fo' : 'dtl');
     state.compareIdx = defaultCompare(idx, state.angle);
     await renderSession();
   }
@@ -756,15 +758,22 @@
     cleanup(); state.view = 'session';
     window.scrollTo(0, 0);
     var idx = state.sessionIdx, s = state.sessions[idx], angle = state.angle, st = state.student;
-    var cmpIdx = state.compareIdx;
+    var both = angle === 'both' && !!(s.vids.fo && s.vids.dtl);
+    if (angle === 'both' && !both) angle = state.angle = s.vids.fo ? 'fo' : 'dtl';
+    var cmpIdx = both ? null : state.compareIdx;
     var cmp = cmpIdx != null ? state.sessions[cmpIdx] : null;
     if (cmp && !cmp.vids[angle]) { cmp = null; state.compareIdx = null; }
-    var angleName = angle === 'fo' ? 'Face-On' : 'Down-the-Line';
 
     var urls = [];
     try {
-      if (cmp) urls.push({ url: URL.createObjectURL(await cmp.vids[angle].getFile()), label: prettyDate(cmp.name) + (cmp.meta.club ? ' · ' + cmp.meta.club : ''), dir: cmp.dir, angle: angle });
-      urls.push({ url: URL.createObjectURL(await s.vids[angle].getFile()), label: prettyDate(s.name) + (s.meta.club ? ' · ' + s.meta.club : ''), dir: s.dir, angle: angle });
+      var sLabel = prettyDate(s.name) + (s.meta.club ? ' · ' + s.meta.club : '');
+      if (both) {
+        urls.push({ url: URL.createObjectURL(await s.vids.fo.getFile()), label: sLabel, dir: s.dir, angle: 'fo' });
+        urls.push({ url: URL.createObjectURL(await s.vids.dtl.getFile()), label: sLabel, dir: s.dir, angle: 'dtl' });
+      } else {
+        if (cmp) urls.push({ url: URL.createObjectURL(await cmp.vids[angle].getFile()), label: prettyDate(cmp.name) + (cmp.meta.club ? ' · ' + cmp.meta.club : ''), dir: cmp.dir, angle: angle });
+        urls.push({ url: URL.createObjectURL(await s.vids[angle].getFile()), label: sLabel, dir: s.dir, angle: angle });
+      }
     } catch (e) {
       app.innerHTML = '<div class="card"><h2>Couldn&rsquo;t open the video</h2><p>' + esc(e.message || e) + '</p>' +
         '<button class="btn" id="backBtn" type="button">Back</button></div>';
@@ -777,18 +786,21 @@
     h += '<h2>' + esc(st.meta.name) + ' &mdash; ' + esc(prettyDate(s.name)) + (s.meta.club ? ' &middot; ' + esc(s.meta.club) : '') + '</h2>';
 
     h += '<div class="card">';
-    h += '<div class="tabs"><button class="tab' + (angle === 'fo' ? ' active' : '') + '" id="tabFO" type="button"' + (hasAngleAnywhere('fo') ? '' : ' disabled') + '>Face-On</button>' +
+    h += '<div class="tabs"><button class="tab' + (both ? ' active' : '') + '" id="tabBoth" type="button"' + ((s.vids.fo && s.vids.dtl) ? '' : ' disabled') + '>Both angles</button>' +
+      '<button class="tab' + (angle === 'fo' ? ' active' : '') + '" id="tabFO" type="button"' + (hasAngleAnywhere('fo') ? '' : ' disabled') + '>Face-On</button>' +
       '<button class="tab' + (angle === 'dtl' ? ' active' : '') + '" id="tabDTL" type="button"' + (hasAngleAnywhere('dtl') ? '' : ' disabled') + '>Down-the-Line</button></div>';
-    h += '<div class="cmp-bar"><label class="small muted" for="cmpSel">Compare with:</label><select id="cmpSel"><option value="">Nothing (just this session)</option>';
-    state.sessions.forEach(function (o, i) {
-      if (i === idx || !o.vids[angle]) return;
-      h += '<option value="' + i + '"' + (i === cmpIdx ? ' selected' : '') + '>' + esc(prettyDate(o.name)) + (o.meta.club ? ' · ' + esc(o.meta.club) : '') + '</option>';
-    });
-    h += '</select></div>';
+    if (!both) {
+      h += '<div class="cmp-bar"><label class="small muted" for="cmpSel">Compare with:</label><select id="cmpSel"><option value="">Nothing (just this session)</option>';
+      state.sessions.forEach(function (o, i) {
+        if (i === idx || !o.vids[angle]) return;
+        h += '<option value="' + i + '"' + (i === cmpIdx ? ' selected' : '') + '>' + esc(prettyDate(o.name)) + (o.meta.club ? ' · ' + esc(o.meta.club) : '') + '</option>';
+      });
+      h += '</select></div>';
+    }
 
-    h += '<div class="players ' + (cmp ? 'two' : '') + '">';
+    h += '<div class="players ' + ((cmp || both) ? 'two' : '') + '">';
     urls.forEach(function (u, i) {
-      h += '<div class="pl"><div class="pl-label">' + esc(u.label) + ' &middot; ' + angleName + '</div>' +
+      h += '<div class="pl"><div class="pl-label">' + esc(u.label) + ' &middot; ' + (u.angle === 'fo' ? 'Face-On' : 'Down-the-Line') + '</div>' +
         '<div class="tools"><button class="tbtn t-draw" type="button">&#9998; Draw</button>' +
         '<button class="tbtn t-guides" type="button">&#10010; Guides</button>' +
         '<button class="tbtn t-flip" type="button">&#8644; Flip</button>' +
@@ -811,11 +823,12 @@
     h += '</div>';
 
     h += '<div class="ctrls"><button class="cbtn" id="toStart" type="button">&#9198; Start</button>' +
-      '<button class="cbtn" id="playAll" type="button">&#9654; ' + (cmp ? 'Play both' : 'Play') + '</button>' +
+      '<button class="cbtn" id="playAll" type="button">&#9654; ' + ((cmp || both) ? 'Play both' : 'Play') + '</button>' +
       '<button class="cbtn" id="stepBack" type="button">&#10094; Frame</button>' +
       '<button class="cbtn" id="stepFwd" type="button">Frame &#10095;</button>' +
       '<div class="speed"><button data-speed="0.25" type="button">0.25x</button><button data-speed="0.5" type="button">0.5x</button><button class="active" data-speed="1" type="button">1x</button></div></div>';
-    if (cmp) h += '<p class="hint">Each video has its own bar. Line both up at address, then tap Play both.</p>';
+    if (both) h += '<p class="hint">Face-On on the left, Down-the-Line on the right. Each video has its own bar. Tap Play both to start them together. To compare with an earlier lesson, tap Face-On or Down-the-Line above.</p>';
+    else if (cmp) h += '<p class="hint">Each video has its own bar. Line both up at address, then tap Play both.</p>';
     else if (!s.vids.fo && !s.vids.dtl) h += '';
     else if (state.sessions.length > 1 && !defaultCompare(idx, angle)) h += '<p class="hint">No earlier session with this angle to compare with yet.</p>';
     h += '</div>';
@@ -828,9 +841,10 @@
     app.innerHTML = h;
 
     $('backBtn').onclick = async function () { cleanup(); renderStudent(); };
+    $('tabBoth').onclick = function () { switchAngle('both'); };
     $('tabFO').onclick = function () { switchAngle('fo'); };
     $('tabDTL').onclick = function () { switchAngle('dtl'); };
-    $('cmpSel').onchange = function () {
+    if ($('cmpSel')) $('cmpSel').onchange = function () {
       state.compareIdx = this.value === '' ? null : parseInt(this.value, 10);
       renderSession();
     };
@@ -851,9 +865,10 @@
   function hasAngleAnywhere(a) { return state.sessions[state.sessionIdx].vids[a] !== null; }
 
   function switchAngle(a) {
-    if (!state.sessions[state.sessionIdx].vids[a]) return;
+    var vids = state.sessions[state.sessionIdx].vids;
+    if (a === 'both' ? !(vids.fo && vids.dtl) : !vids[a]) return;
     state.angle = a;
-    state.compareIdx = defaultCompare(state.sessionIdx, a);
+    state.compareIdx = a === 'both' ? null : defaultCompare(state.sessionIdx, a);
     renderSession();
   }
 
