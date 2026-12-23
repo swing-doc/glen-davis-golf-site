@@ -315,23 +315,33 @@
   // Folder (in the Windows Videos library) where the phone's videos are copied.
   var VIDEO_FOLDER = 'Test Videos';
 
-  function phoneStepsHtml() {
-    return '<ol>' +
-      '<li><b>Unlock the phone</b> and plug it in with the cable.</li>' +
-      '<li>On the phone, <b>pull down from the top</b> of the screen. Tap the <b>USB</b> message and choose <b>File transfer</b>.' +
-      '<span class="sub">If it asks &ldquo;Allow access to phone data?&rdquo; tap Allow.</span></li>' +
-      '<li>On the laptop, open <b>File Explorer</b> (the yellow folder at the bottom of the screen). Click <b>your phone</b> on the left, then <b>Internal storage</b>, <b>DCIM</b>, <b>Camera</b>.</li>' +
-      '<li>Click the words <b>Date modified</b> at the top so the newest videos come first. Click the first video, hold the <b>Ctrl</b> key, and click the second.</li>' +
-      '<li><b>Drag</b> the two videos onto <b>' + esc(VIDEO_FOLDER) + '</b> in the list on the left.' +
-      '<span class="sub">The videos stay on the phone too.</span></li>' +
-      '<li>Come back here. Click the student, then <b>+ New session</b>, then <b>Choose videos&hellip;</b> The window opens in <b>' + esc(VIDEO_FOLDER) + '</b>. Click the first video, hold <b>Ctrl</b>, click the second, then click <b>Open</b>.</li>' +
+  // The steps are kept short, one action per line, with the words to look for in bold.
+  // Part A: copy the two newest videos from the phone. Part B: open them in Coach.
+  function stepsCopyHtml() {
+    return '<div class="part">A. Copy the videos from the phone</div><ol>' +
+      '<li><b>Film 2 videos</b> on the phone.</li>' +
+      '<li><b>Plug the phone in.</b> <b>Swipe down</b> on the phone and tap <b>File transfer</b>.' +
+      '<span class="sub">If it asks, tap Allow.</span></li>' +
+      '<li>Open <b>File Explorer</b> (yellow folder). Click <b>your phone</b> on the left of the screen.' +
+      '<span class="sub">Then open <b>Internal storage</b>, <b>DCIM</b>, <b>Camera</b>.</span></li>' +
+      '<li>Click <b>View</b>, then <b>Large icons</b>. Click <b>Sort</b>, then <b>Descending</b>.' +
+      '<span class="sub">The newest videos are now first.</span></li>' +
+      '<li class="big">Click the <b>first video</b>. Hold <b>Ctrl</b>. Click the <b>second video</b>. <b>Drag</b> both onto <b>' + esc(VIDEO_FOLDER) + '</b> on the left.' +
+      '<span class="sub">The videos also stay on the phone.</span></li>' +
       '</ol>';
   }
+  function stepsOpenHtml(inNewSession) {
+    return '<div class="part">' + (inNewSession ? 'Open them here' : 'B. Open them here') + '</div><ol>' +
+      (inNewSession ? '' : '<li>Click the <b>student</b>, then <b>+ New session</b>.</li>') +
+      '<li>Click <b>Choose videos&hellip;</b>' + (inNewSession ? ' above' : '') + '. Hold <b>Ctrl</b>. Click the <b>two videos</b>. Click <b>Open</b>.</li>' +
+      '<li>Type the <b>club</b>. Click <b>Save session</b>.</li>' +
+      '</ol>';
+  }
+  function phoneStepsHtml() { return stepsCopyHtml() + stepsOpenHtml(false); }
 
   function renderStudents(waiting) {
     var h = '<h2>Students</h2>';
-    h += '<details class="howto" id="phoneTips"><summary>Phone tips &mdash; how to get videos from the phone</summary>' + phoneStepsHtml() + '</details>';
-    if (waiting) h += '<p class="ok">' + waiting + ' video' + (waiting === 1 ? '' : 's') + ' waiting in your Inbox folder.</p>';
+    h += '<details class="howto" id="phoneTips"><summary>Phone tips &mdash; how to get the videos from the phone</summary>' + phoneStepsHtml() + '</details>';
     h += '<div class="btn-row"><button class="btn btn-lg" id="newStudentBtn" type="button">+ New student</button></div>';
     h += '<div class="card" id="newStudentForm" hidden><h3>New student</h3>' +
       '<div class="field"><label class="lbl" for="nsName">Name</label><input type="text" id="nsName"></div>' +
@@ -612,14 +622,13 @@
     if (msg) h += '<div class="notice">' + esc(msg) + '</div>';
 
     h += '<div class="card"><h3>1. The two videos</h3>' +
-      '<div class="btn-row"><button class="btn btn-lg" id="pickBtn" type="button">Choose videos&hellip;</button>' +
-      '<button class="btn btn-secondary btn-lg" id="refreshInbox" type="button">Check Inbox folder</button></div>' +
+      '<div class="btn-row"><button class="btn btn-lg" id="pickBtn" type="button">Choose videos&hellip;</button></div>' +
       '<input type="file" id="pickInput" accept="video/*" multiple hidden>';
     if (!items.length) {
-      h += '<div class="howto"><div class="ht">How to get the videos from the phone</div>' + phoneStepsHtml() + '</div>';
+      h += '<div class="howto">' + stepsOpenHtml(true) +
+        '<details class="copyfirst"><summary>The videos are still on the phone? Tap here for how to copy them.</summary>' + stepsCopyHtml() + '</details></div>';
     } else {
-      h += '<p class="small">' + (ns.picked.length ? 'Chosen videos' : 'Waiting in your Inbox folder') +
-        '. The older of the two newest clips is set as Face-On, the newer as Down-the-Line. Press play on each one to check, and change the angle here if it&rsquo;s wrong.</p>';
+      h += '<p class="small">The older clip is set as Face-On, the newer as Down-the-Line. Press play on each one to check, and change the angle here if it&rsquo;s wrong.</p>';
       items.forEach(function (it, i) {
         h += '<div class="file-row"><video class="pv" data-i="' + i + '" controls muted playsinline preload="metadata"></video>' +
           '<div><div class="fn">' + esc(it.name) + '</div>' +
@@ -630,9 +639,7 @@
           '<option value="dtl"' + (it.role === 'dtl' ? ' selected' : '') + '>Down-the-Line</option></select></div>';
       });
     }
-    h += '<details style="margin-top:8px;"><summary class="small muted" style="cursor:pointer;">Can&rsquo;t see the phone&rsquo;s videos?</summary>' +
-      '<p class="small" style="margin-top:8px;">Drag the two clips from the phone into the <b>_Inbox</b> folder inside your student folder (in File Explorer), ' +
-      'then tap &ldquo;Check Inbox folder&rdquo;.</p></details></div>';
+    h += '</div>';
 
     h += '<div class="card"><h3>2. Club and date</h3><div class="grid2">' +
       '<div class="field"><label class="lbl" for="nsClub">Club</label><input type="text" id="nsClub" placeholder="e.g. 7-iron" value="' + esc(ns.club) + '"></div>' +
@@ -644,8 +651,9 @@
     var anyInbox = items.some(function (it) { return it.fromInbox && it.role !== 'skip'; });
     if (anyInbox) h += '<label class="small" style="display:block;margin-bottom:14px;"><input type="checkbox" id="rmInbox" checked> Remove the clips from the Inbox after saving</label>';
 
-    h += '<button class="btn btn-lg" id="saveSession" type="button"' + (ns.busy ? ' disabled' : '') + '>Save session</button>' +
-      '<div class="hint" id="nsStatus"></div>';
+    // The Save button stays pinned to the bottom of the window, so it never needs scrolling to.
+    h += '<div class="savebar"><button class="btn btn-lg" id="saveSession" type="button"' + (ns.busy ? ' disabled' : '') + '>Save session</button>' +
+      '<div class="hint" id="nsStatus"></div></div>';
     app.innerHTML = h;
 
     // Small playable preview beside each chosen clip, so you can see which angle it is.
@@ -700,11 +708,6 @@
       }
     };
     $('pickInput').onchange = function () { usePicked(Array.prototype.slice.call(this.files || [])); };
-    $('refreshInbox').onclick = async function () {
-      captureForm();
-      try { ns.inbox = await inboxVideos(); autoAssign(ns.inbox); ns.picked = []; } catch (e) {}
-      renderNewSession(ns.inbox.length ? '' : 'The Inbox folder is empty.');
-    };
     Array.prototype.forEach.call(document.querySelectorAll('.role-sel'), function (sel) {
       sel.onchange = function () { nsItems()[parseInt(sel.getAttribute('data-i'), 10)].role = sel.value; };
     });
@@ -777,7 +780,7 @@
     } catch (e) {
       ns.busy = false;
       renderNewSession('Could not save: ' + (e.message || e) +
-        '. If the video came from the phone, copy it into the Inbox folder and try again from there.');
+        '. If the videos came from the phone, copy them into ' + VIDEO_FOLDER + ' first and try again.');
     }
   }
 
@@ -857,12 +860,14 @@
         '<button class="tbtn dt" data-tool="rect" type="button">Box</button>' +
         '<button class="tbtn dt" data-tool="freehand" type="button">Freehand</button>' +
         '<button class="tbtn dt" data-tool="angle" type="button">Angle</button>' +
+        '<button class="tbtn dt" data-tool="move" type="button">Move</button>' +
         '<span class="sw active" data-color="#E0A526" style="background:#E0A526"></span>' +
         '<span class="sw" data-color="#39E58C" style="background:#39E58C"></span>' +
         '<span class="sw" data-color="#FF4D4D" style="background:#FF4D4D"></span>' +
         '<span class="sw" data-color="#FFFFFF" style="background:#FFFFFF"></span>' +
         '<button class="tbtn t-undo" type="button">Undo</button>' +
         '<button class="tbtn t-clear" type="button">Clear</button>' +
+        '<button class="tbtn t-del" type="button" disabled>Remove picked</button>' +
         '<span class="small muted dhint">Drag to draw a line.</span></div>' +
         '<div class="vwrap"><video playsinline muted preload="metadata" data-i="' + i + '"></video>' +
         '<canvas class="dcv"></canvas><div class="guide gv" hidden></div><div class="guide gh" hidden></div></div>' +
@@ -929,9 +934,12 @@
     var btnFlip = el.querySelector('.t-flip'), btnFrame = el.querySelector('.t-frame');
     var gv = el.querySelector('.gv'), gh = el.querySelector('.gh');
     var strokes = [], active = null, anglePts = [], tool = 'line', color = '#E0A526', drawOn = false, flipped = false;
+    var selected = null, moving = null;  // Move tool: the picked drawing, and the drag in progress
+    var btnDel = el.querySelector('.t-del');
     var HINTS = {
       line: 'Drag to draw a line.', circle: 'Drag from one corner to the opposite corner.', rect: 'Drag from one corner to the opposite corner.',
-      freehand: 'Drag to draw freely.', angle: 'Tap 3 points: end, corner, end.'
+      freehand: 'Drag to draw freely.', angle: 'Tap 3 points: end, corner, end.',
+      move: 'Click a drawing, then drag it where you want it.'
     };
     function isShape(t) { return t === 'line' || t === 'circle' || t === 'rect'; }  // two-point tools: press, drag, release
 
@@ -976,6 +984,55 @@
       strokes.forEach(paint);
       if (active) paint(active);
       if (tool === 'angle' && anglePts.length) paint({ tool: 'angle', color: color, points: anglePts });
+      if (selected && drawOn) {
+        // Dashed frame around the picked drawing (taken off again before a frame is saved).
+        var xs = selected.points.map(function (p) { return p.x * cv.width; }), ys = selected.points.map(function (p) { return p.y * cv.height; });
+        var x0 = Math.min.apply(null, xs) - 8, y0 = Math.min.apply(null, ys) - 8, x1 = Math.max.apply(null, xs) + 8, y1 = Math.max.apply(null, ys) + 8;
+        ctx.save(); ctx.lineWidth = 2; ctx.setLineDash([7, 5]);
+        ctx.strokeStyle = '#1A1D21'; ctx.strokeRect(x0 + 1, y0 + 1, x1 - x0, y1 - y0);
+        ctx.strokeStyle = '#FFFFFF'; ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+        ctx.restore();
+      }
+    }
+    function setSelected(s) { selected = s; btnDel.disabled = !s; redraw(); }
+
+    // Which drawing is under the pointer? Lines and outlines are grabbed near the stroke;
+    // boxes and circles can also be grabbed from inside (outlines win, so small things inside a box stay reachable).
+    function segDist(px, py, a, b) {
+      var dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+      var t = l2 ? Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / l2)) : 0;
+      return Math.hypot(px - (a.x + t * dx), py - (a.y + t * dy));
+    }
+    function nearOutline(s, px, py, tol) {
+      var q = s.points.map(function (p) { return { x: p.x * cv.width, y: p.y * cv.height }; });
+      if (s.tool === 'line') return segDist(px, py, q[0], q[1]) <= tol;
+      if (s.tool === 'freehand') { for (var i = 1; i < q.length; i++) if (segDist(px, py, q[i - 1], q[i]) <= tol) return true; return q.length === 1 && Math.hypot(px - q[0].x, py - q[0].y) <= tol; }
+      if (s.tool === 'angle') {
+        if (q.length < 3) return q.some(function (p) { return Math.hypot(px - p.x, py - p.y) <= tol; });
+        return segDist(px, py, q[1], q[0]) <= tol || segDist(px, py, q[1], q[2]) <= tol;
+      }
+      var x0 = Math.min(q[0].x, q[1].x), y0 = Math.min(q[0].y, q[1].y), x1 = Math.max(q[0].x, q[1].x), y1 = Math.max(q[0].y, q[1].y);
+      if (s.tool === 'rect') {
+        return segDist(px, py, { x: x0, y: y0 }, { x: x1, y: y0 }) <= tol || segDist(px, py, { x: x1, y: y0 }, { x: x1, y: y1 }) <= tol ||
+          segDist(px, py, { x: x1, y: y1 }, { x: x0, y: y1 }) <= tol || segDist(px, py, { x: x0, y: y1 }, { x: x0, y: y0 }) <= tol;
+      }
+      var rx = Math.max((x1 - x0) / 2, 1), ry = Math.max((y1 - y0) / 2, 1);
+      var k = Math.hypot((px - (x0 + rx)) / rx, (py - (y0 + ry)) / ry);
+      return Math.abs(k - 1) * Math.min(rx, ry) <= tol;
+    }
+    function insideShape(s, px, py, tol) {
+      if (s.tool !== 'rect' && s.tool !== 'circle') return false;
+      var a = { x: s.points[0].x * cv.width, y: s.points[0].y * cv.height }, b = { x: s.points[1].x * cv.width, y: s.points[1].y * cv.height };
+      var x0 = Math.min(a.x, b.x), y0 = Math.min(a.y, b.y), x1 = Math.max(a.x, b.x), y1 = Math.max(a.y, b.y);
+      if (s.tool === 'rect') return px >= x0 - tol && px <= x1 + tol && py >= y0 - tol && py <= y1 + tol;
+      var rx = Math.max((x1 - x0) / 2, 1), ry = Math.max((y1 - y0) / 2, 1);
+      return Math.hypot((px - (x0 + rx)) / rx, (py - (y0 + ry)) / ry) <= 1;
+    }
+    function pick(p) {
+      var px = p.x * cv.width, py = p.y * cv.height, tol = 12, i;
+      for (i = strokes.length - 1; i >= 0; i--) if (nearOutline(strokes[i], px, py, tol)) return strokes[i];
+      for (i = strokes.length - 1; i >= 0; i--) if (insideShape(strokes[i], px, py, tol)) return strokes[i];
+      return null;
     }
     function pt(e) {
       var r = cv.getBoundingClientRect();
@@ -985,6 +1042,15 @@
       if (!drawOn) return;
       e.preventDefault();
       var p = pt(e);
+      if (tool === 'move') {
+        var hit = pick(p);
+        setSelected(hit);
+        if (hit) {
+          moving = { start: p, orig: hit.points.map(function (q) { return { x: q.x, y: q.y }; }) };
+          try { cv.setPointerCapture(e.pointerId); } catch (x) {}
+        }
+        return;
+      }
       if (tool === 'angle') {
         anglePts.push(p);
         if (anglePts.length === 3) { strokes.push({ tool: 'angle', color: color, points: anglePts.slice() }); anglePts = []; }
@@ -994,12 +1060,22 @@
       try { cv.setPointerCapture(e.pointerId); } catch (x) {}
     });
     cv.addEventListener('pointermove', function (e) {
+      if (drawOn && moving && selected) {
+        // Slide the whole drawing; keep it inside the picture.
+        var m = pt(e), xs = moving.orig.map(function (q) { return q.x; }), ys = moving.orig.map(function (q) { return q.y; });
+        var dx = Math.max(-Math.min.apply(null, xs), Math.min(1 - Math.max.apply(null, xs), m.x - moving.start.x));
+        var dy = Math.max(-Math.min.apply(null, ys), Math.min(1 - Math.max.apply(null, ys), m.y - moving.start.y));
+        selected.points = moving.orig.map(function (q) { return { x: q.x + dx, y: q.y + dy }; });
+        redraw();
+        return;
+      }
       if (!drawOn || !active) return;
       var p = pt(e);
       if (isShape(tool)) active.points[1] = p; else active.points.push(p);
       redraw();
     });
     function end() {
+      if (moving) { moving = null; redraw(); return; }
       if (!active) return;
       // A tap with no drag would leave an invisible dot; keep only real shapes.
       var a = active.points[0], z = active.points[active.points.length - 1];
@@ -1015,13 +1091,14 @@
       btnDraw.classList.toggle('active', drawOn);
       bar.hidden = !drawOn; cv.classList.toggle('on', drawOn);
       if (drawOn) v.pause();
-      redraw();
+      setSelected(null);
     };
     Array.prototype.forEach.call(bar.querySelectorAll('.dt'), function (b) {
       b.onclick = function () {
-        tool = b.getAttribute('data-tool'); anglePts = [];
+        tool = b.getAttribute('data-tool'); anglePts = []; moving = null;
         Array.prototype.forEach.call(bar.querySelectorAll('.dt'), function (o) { o.classList.toggle('active', o === b); });
-        hint.textContent = HINTS[tool]; redraw();
+        cv.style.cursor = tool === 'move' ? 'move' : '';
+        hint.textContent = HINTS[tool]; setSelected(null);
       };
     });
     Array.prototype.forEach.call(bar.querySelectorAll('.sw'), function (b) {
@@ -1030,8 +1107,13 @@
         Array.prototype.forEach.call(bar.querySelectorAll('.sw'), function (o) { o.classList.toggle('active', o === b); });
       };
     });
-    el.querySelector('.t-undo').onclick = function () { if (anglePts.length) anglePts.pop(); else strokes.pop(); redraw(); };
-    el.querySelector('.t-clear').onclick = function () { strokes = []; active = null; anglePts = []; redraw(); };
+    el.querySelector('.t-undo').onclick = function () { if (anglePts.length) anglePts.pop(); else strokes.pop(); setSelected(null); };
+    el.querySelector('.t-clear').onclick = function () { strokes = []; active = null; anglePts = []; moving = null; setSelected(null); };
+    btnDel.onclick = function () {
+      if (!selected) return;
+      strokes = strokes.filter(function (s) { return s !== selected; });
+      moving = null; setSelected(null);
+    };
 
     // Guide lines: one vertical, one horizontal, both draggable.
     function dragGuide(g, axis) {
@@ -1058,13 +1140,14 @@
       v.classList.toggle('flipped', flipped);
       btnFlip.classList.toggle('active', flipped);
       // Drawings would end up on the wrong side of the golfer, so start them over.
-      strokes = []; active = null; anglePts = []; redraw();
+      strokes = []; active = null; anglePts = []; moving = null; setSelected(null);
     };
 
     // Save frame: the picture exactly as shown (video + drawing) into the session's "frames" folder.
     btnFrame.onclick = async function () {
       var vw = v.videoWidth, vh = v.videoHeight;
       if (!vw || !vh) { toast('Video is still loading.'); return; }
+      if (selected) setSelected(null);  // the dashed "picked" frame is not part of the picture
       try {
         var out = document.createElement('canvas'); out.width = vw; out.height = vh;
         var o = out.getContext('2d');
