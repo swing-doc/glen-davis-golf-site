@@ -541,18 +541,18 @@
     var contact = [m.email, m.phone].filter(Boolean).join('  ·  ');
     if (contact) h += '<p class="small">' + esc(contact) + '</p>';
 
-    h += '<div class="btn-row">';
+    // Buttons on the left, the small faults box next to them, so the swing library starts higher up.
+    h += '<div class="topgrid"><div class="topbtns">';
     if (ss.length >= 2) h += '<button class="btn btn-lg" id="compareLatestBtn" type="button">Compare last two sessions</button>';
     h += '<button class="btn ' + (ss.length >= 2 ? 'btn-secondary ' : '') + 'btn-lg" id="newSessionBtn" type="button">+ New session</button></div>';
 
-    h += '<div class="card"><h3>Top 3 faults to work on</h3>' +
-      '<p class="small">These carry over to every session until you tap Fixed.</p>' +
+    h += '<div class="card faults-compact"><h3>Top 3 faults <span class="small muted">&mdash; carried over until Fixed</span></h3>' +
       faultInputsHtml(m.faults, 'fault', true);
     if (m.fixed.length) {
-      h += '<details style="margin-top:10px;"><summary class="small muted" style="cursor:pointer;">Fixed so far (' + m.fixed.length + ')</summary><ul class="fixed-list">' +
+      h += '<details style="margin-top:6px;"><summary class="small muted" style="cursor:pointer;">Fixed so far (' + m.fixed.length + ')</summary><ul class="fixed-list">' +
         m.fixed.slice().reverse().map(function (f) { return '<li>' + esc(f.text) + ' &mdash; fixed ' + esc(prettyDate(f.fixedOn)) + '</li>'; }).join('') + '</ul></details>';
     }
-    h += '</div>';
+    h += '</div></div>';
 
     h += '<div class="card"><h3>Swing library</h3>';
     if (!ss.length) h += '<p class="muted">No sessions yet. Tap &ldquo;New session&rdquo; after filming the first swings.</p>';
