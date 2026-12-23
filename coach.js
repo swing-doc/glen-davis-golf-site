@@ -479,10 +479,43 @@
         (faults ? esc(faults) : '') + '</div></div></button>';
     });
     h += '</div>';
+
+    // Deleting a student is rare and can't be undone, so it sits at the very bottom and asks twice.
+    h += '<div class="danger" id="dangerZone"><button class="linkbtn" id="delStudentBtn" type="button">Delete this student&hellip;</button></div>';
     app.innerHTML = h;
 
     $('backBtn').onclick = showStudents;
     $('newSessionBtn').onclick = showNewSession;
+    $('delStudentBtn').onclick = function () {
+      var n = ss.length;
+      $('dangerZone').innerHTML =
+        '<div class="danger-box"><h3>Delete ' + esc(m.name) + '?</h3>' +
+        '<p>This permanently deletes <b>' + esc(m.name) + '</b>' + (n ? ' and <b>' + n + ' session' + (n === 1 ? '' : 's') + '</b>, with all their videos and saved pictures,' : '') +
+        ' from this computer. <b>It cannot be undone.</b></p>' +
+        '<label class="lbl" for="delConfirm">To confirm, type the student&rsquo;s name exactly:</label>' +
+        '<input type="text" id="delConfirm" autocomplete="off" placeholder="' + esc(m.name) + '">' +
+        '<div class="btn-row" style="margin-bottom:0;">' +
+        '<button class="btn btn-danger" id="delGo" type="button" disabled>Yes, delete forever</button>' +
+        '<button class="btn btn-secondary" id="delCancel" type="button">No, keep ' + esc(m.name) + '</button></div>' +
+        '<div class="error" id="delErr"></div></div>';
+      var inp = $('delConfirm'), go = $('delGo');
+      inp.focus();
+      inp.oninput = function () { go.disabled = inp.value.trim().toLowerCase() !== String(m.name).trim().toLowerCase(); };
+      $('delCancel').onclick = function () { renderStudent(); };
+      go.onclick = async function () {
+        go.disabled = true; $('delErr').textContent = '';
+        try {
+          cleanup();
+          await state.root.removeEntry(st.dirName, { recursive: true });
+        } catch (e) {
+          $('delErr').textContent = 'Couldn\u2019t delete: ' + (e && e.message ? e.message : e) + '. Close any open videos or folders for this student and try again.';
+          go.disabled = false;
+          return;
+        }
+        toast(m.name + ' deleted.');
+        await showStudents();
+      };
+    };
     var cl = $('compareLatestBtn'); if (cl) cl.onclick = function () { showSession(0, true); };
 
     for (var i = 0; i < 3; i++) (function (idx) {
@@ -820,6 +853,8 @@
         '<button class="tbtn t-frame" type="button">&#128247; Save frame</button></div>' +
         '<div class="drawbar" hidden>' +
         '<button class="tbtn dt active" data-tool="line" type="button">Line</button>' +
+        '<button class="tbtn dt" data-tool="circle" type="button">Circle</button>' +
+        '<button class="tbtn dt" data-tool="rect" type="button">Box</button>' +
         '<button class="tbtn dt" data-tool="freehand" type="button">Freehand</button>' +
         '<button class="tbtn dt" data-tool="angle" type="button">Angle</button>' +
         '<span class="sw active" data-color="#E0A526" style="background:#E0A526"></span>' +
@@ -894,7 +929,11 @@
     var btnFlip = el.querySelector('.t-flip'), btnFrame = el.querySelector('.t-frame');
     var gv = el.querySelector('.gv'), gh = el.querySelector('.gh');
     var strokes = [], active = null, anglePts = [], tool = 'line', color = '#E0A526', drawOn = false, flipped = false;
-    var HINTS = { line: 'Drag to draw a line.', freehand: 'Drag to draw freely.', angle: 'Tap 3 points: end, corner, end.' };
+    var HINTS = {
+      line: 'Drag to draw a line.', circle: 'Drag from one corner to the opposite corner.', rect: 'Drag from one corner to the opposite corner.',
+      freehand: 'Drag to draw freely.', angle: 'Tap 3 points: end, corner, end.'
+    };
+    function isShape(t) { return t === 'line' || t === 'circle' || t === 'rect'; }  // two-point tools: press, drag, release
 
     function size() {
       var w = wrap.clientWidth, h = wrap.clientHeight;
@@ -907,6 +946,12 @@
       var pts = s.points.map(function (p) { return P(s, p); });
       if (s.tool === 'line') {
         ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y); ctx.lineTo(pts[1].x, pts[1].y); ctx.stroke();
+      } else if ((s.tool === 'rect' || s.tool === 'circle') && pts.length >= 2) {
+        // Both are drawn inside the box dragged from one corner to the opposite corner.
+        var bx = Math.min(pts[0].x, pts[1].x), by = Math.min(pts[0].y, pts[1].y);
+        var bw = Math.abs(pts[1].x - pts[0].x), bh = Math.abs(pts[1].y - pts[0].y);
+        if (s.tool === 'rect') ctx.strokeRect(bx, by, bw, bh);
+        else { ctx.beginPath(); ctx.ellipse(bx + bw / 2, by + bh / 2, bw / 2, bh / 2, 0, 0, Math.PI * 2); ctx.stroke(); }
       } else if (s.tool === 'angle' && pts.length === 3) {
         var a = pts[0], c = pts[1], b = pts[2];
         ctx.beginPath(); ctx.moveTo(c.x, c.y); ctx.lineTo(a.x, a.y); ctx.stroke();
@@ -945,16 +990,23 @@
         if (anglePts.length === 3) { strokes.push({ tool: 'angle', color: color, points: anglePts.slice() }); anglePts = []; }
         redraw(); return;
       }
-      active = { tool: tool, color: color, points: tool === 'line' ? [p, p] : [p] };
+      active = { tool: tool, color: color, points: isShape(tool) ? [p, p] : [p] };
       try { cv.setPointerCapture(e.pointerId); } catch (x) {}
     });
     cv.addEventListener('pointermove', function (e) {
       if (!drawOn || !active) return;
       var p = pt(e);
-      if (tool === 'line') active.points[1] = p; else active.points.push(p);
+      if (isShape(tool)) active.points[1] = p; else active.points.push(p);
       redraw();
     });
-    function end() { if (!active) return; strokes.push(active); active = null; redraw(); }
+    function end() {
+      if (!active) return;
+      // A tap with no drag would leave an invisible dot; keep only real shapes.
+      var a = active.points[0], z = active.points[active.points.length - 1];
+      var tiny = isShape(active.tool) && Math.abs(z.x - a.x) < 0.005 && Math.abs(z.y - a.y) < 0.005;
+      if (!tiny) strokes.push(active);
+      active = null; redraw();
+    }
     cv.addEventListener('pointerup', end);
     cv.addEventListener('pointercancel', end);
 
