@@ -448,6 +448,81 @@
 
   function saveStudentMeta() { return writeJson(state.student.dir, 'student.json', state.student.meta); }
 
+  // ---- Deleting and re-dating sessions ----
+  // A red box with "Yes, delete forever" / "No, keep it". o = { title, html, onYes, onNo }.
+  function confirmDelete(box, o) {
+    box.innerHTML = '<div class="danger-box"><h3>' + esc(o.title) + '</h3><p>' + o.html + '</p>' +
+      '<div class="btn-row" style="margin-bottom:0;"><button class="btn btn-danger cd-yes" type="button">Yes, delete forever</button>' +
+      '<button class="btn btn-secondary cd-no" type="button">No, keep it</button></div><div class="error cd-err"></div></div>';
+    var yes = box.querySelector('.cd-yes'), err = box.querySelector('.cd-err');
+    box.querySelector('.cd-no').onclick = o.onNo;
+    yes.onclick = async function () {
+      yes.disabled = true; err.textContent = '';
+      try { await o.onYes(); }
+      catch (e) {
+        err.textContent = 'Couldn\u2019t delete: ' + (e && e.message ? e.message : e) + '. Close any open videos or folders and try again.';
+        yes.disabled = false;
+      }
+    };
+  }
+
+  async function removeSession(s) {
+    cleanup();
+    await state.student.dir.removeEntry(s.name, { recursive: true });
+    state.sessions = await loadSessions(state.student.dir);
+  }
+
+  async function copyDirRecursive(src, dst) {
+    var ents = await entries(src);
+    for (var i = 0; i < ents.length; i++) {
+      var e = ents[i];
+      if (e.kind === 'directory') await copyDirRecursive(e.handle, await dst.getDirectoryHandle(e.name, { create: true }));
+      else await copyFile(await e.handle.getFile(), dst, e.name);
+    }
+  }
+
+  // Session folders are named by date, so a new date means a new folder: copy everything across,
+  // check it, and only then remove the old folder.
+  async function changeSessionDate(s, newDate) {
+    var dir = state.student.dir, folder = newDate, n = 2, made = null;
+    while (await dirExists(dir, folder)) { folder = newDate + '_' + n; n++; }
+    try {
+      made = await dir.getDirectoryHandle(folder, { create: true });
+      await copyDirRecursive(s.dir, made);
+      var meta = (await readJson(made, 'session.json')) || {};
+      meta.date = newDate;
+      await writeJson(made, 'session.json', meta);
+    } catch (e) {
+      if (made) { try { await dir.removeEntry(folder, { recursive: true }); } catch (e2) {} }
+      throw e;
+    }
+    cleanup();
+    await dir.removeEntry(s.name, { recursive: true });
+    state.sessions = await loadSessions(dir);
+  }
+
+  function openChangeDate(idx) {
+    var s = state.sessions[idx], box = $('sp' + idx);
+    box.innerHTML = '<div class="date-box"><label class="lbl" for="cdDate' + idx + '">New date for this session</label>' +
+      '<div class="btn-row" style="margin-bottom:0;"><input type="date" id="cdDate' + idx + '" value="' + esc(s.name.slice(0, 10)) + '">' +
+      '<button class="btn" type="button" id="cdSave' + idx + '">Save date</button>' +
+      '<button class="btn btn-secondary" type="button" id="cdCancel' + idx + '">Cancel</button></div>' +
+      '<div class="small muted" id="cdMsg' + idx + '" style="min-height:20px;margin-top:6px;"></div></div>';
+    $('cdCancel' + idx).onclick = function () { box.innerHTML = ''; };
+    $('cdSave' + idx).onclick = async function () {
+      var v = $('cdDate' + idx).value;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) { $('cdMsg' + idx).textContent = 'Please pick a date.'; return; }
+      if (v === s.name.slice(0, 10)) { box.innerHTML = ''; return; }
+      $('cdSave' + idx).disabled = true; $('cdCancel' + idx).disabled = true;
+      $('cdMsg' + idx).textContent = 'Moving the session… (big videos take a moment)';
+      try { await changeSessionDate(s, v); toast('Date changed.'); renderStudent(); }
+      catch (e) {
+        $('cdMsg' + idx).textContent = 'Couldn\u2019t change the date: ' + (e && e.message ? e.message : e);
+        $('cdSave' + idx).disabled = false; $('cdCancel' + idx).disabled = false;
+      }
+    };
+  }
+
   function faultInputsHtml(faults, idPrefix, withFixed) {
     var h = '<datalist id="faultSuggest">' + state.suggestions.map(function (t) { return '<option value="' + esc(t) + '">'; }).join('') + '</datalist>';
     for (var i = 0; i < 3; i++) {
@@ -483,10 +558,13 @@
     if (!ss.length) h += '<p class="muted">No sessions yet. Tap &ldquo;New session&rdquo; after filming the first swings.</p>';
     ss.forEach(function (s, i) {
       var faults = (s.meta.faults || []).filter(Boolean).join(' · ');
-      h += '<button class="sess-row" type="button" data-i="' + i + '"><img alt="" data-thumb="' + i + '">' +
+      h += '<div class="sess-item"><button class="sess-row" type="button" data-i="' + i + '"><img alt="" data-thumb="' + i + '">' +
         '<div><div class="d">' + esc(prettyDate(s.name)) + (s.meta.club ? ' &middot; ' + esc(s.meta.club) : '') + '</div>' +
         '<div class="f">' + (s.vids.fo ? '<span class="pill">Face-on</span>' : '') + (s.vids.dtl ? '<span class="pill">Down-the-line</span>' : '') +
-        (faults ? esc(faults) : '') + '</div></div></button>';
+        (faults ? esc(faults) : '') + '</div></div></button>' +
+        '<div class="sess-acts"><button class="linkbtn chg-date" type="button" data-i="' + i + '">Change date</button>' +
+        '<button class="linkbtn del-sess" type="button" data-i="' + i + '">Delete</button></div>' +
+        '<div class="sess-panel" id="sp' + i + '"></div></div>';
     });
     h += '</div>';
 
@@ -547,6 +625,20 @@
     });
     Array.prototype.forEach.call(document.querySelectorAll('.sess-row'), function (b) {
       b.onclick = function () { showSession(parseInt(b.getAttribute('data-i'), 10)); };
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('.chg-date'), function (b) {
+      b.onclick = function () { openChangeDate(parseInt(b.getAttribute('data-i'), 10)); };
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('.del-sess'), function (b) {
+      b.onclick = function () {
+        var idx = parseInt(b.getAttribute('data-i'), 10), s = ss[idx];
+        confirmDelete($('sp' + idx), {
+          title: 'Delete this session?',
+          html: 'This permanently deletes the session from <b>' + esc(prettyDate(s.name)) + '</b>, with its videos and saved pictures, from this computer. <b>It cannot be undone.</b>',
+          onYes: async function () { await removeSession(s); toast('Session deleted.'); renderStudent(); },
+          onNo: function () { $('sp' + idx).innerHTML = ''; }
+        });
+      };
     });
     ss.forEach(function (s, i) {
       var h2 = s.vids.fo || s.vids.dtl;
@@ -891,6 +983,13 @@
       (faults.length ? '<ol style="margin:0 0 14px;padding-left:20px;color:var(--text);">' + faults.map(function (f) { return '<li>' + esc(f) + '</li>'; }).join('') + '</ol>' : '<p class="muted">None recorded.</p>') +
       '<label class="lbl" for="notes">Notes</label><textarea id="notes" placeholder="Anything to remember for next time">' + esc(s.meta.notes || '') + '</textarea>' +
       '<div class="small ok" id="notesSaved" style="min-height:20px;margin-top:6px;"></div></div>';
+
+    // Deleting is rare and permanent, so these are small links at the very bottom.
+    var both2 = !!(s.vids.fo && s.vids.dtl);
+    h += '<div class="danger" id="sessDanger"><div class="danger-links">';
+    if (s.vids.fo) h += '<button class="linkbtn" id="delFoBtn" type="button">' + (both2 ? 'Delete the Face-On video&hellip;' : 'Delete this video&hellip;') + '</button>';
+    if (s.vids.dtl) h += '<button class="linkbtn" id="delDtlBtn" type="button">' + (both2 ? 'Delete the Down-the-Line video&hellip;' : 'Delete this video&hellip;') + '</button>';
+    h += '<button class="linkbtn" id="delSessBtn" type="button">Delete this session&hellip;</button></div><div id="sessDangerBox"></div></div>';
     app.innerHTML = h;
 
     $('backBtn').onclick = async function () { cleanup(); renderStudent(); };
@@ -912,6 +1011,42 @@
         $('notesSaved').textContent = 'Saved ✓';
       } catch (e) { $('notesSaved').textContent = 'Could not save notes'; }
     });
+    var dbox = $('sessDangerBox');
+    function askDeleteVideo(a) {
+      var label = a === 'fo' ? 'Face-On' : 'Down-the-Line';
+      var onlyOne = !(s.vids.fo && s.vids.dtl);
+      confirmDelete(dbox, {
+        title: onlyOne ? 'Delete this video?' : 'Delete the ' + label + ' video?',
+        html: onlyOne
+          ? 'This is the only video in this session, so the <b>whole session</b> (' + esc(prettyDate(s.name)) + ') will be deleted from this computer. <b>It cannot be undone.</b>'
+          : 'This permanently deletes the <b>' + label + '</b> video from ' + esc(prettyDate(s.name)) + ' from this computer. The other angle is kept. <b>It cannot be undone.</b>',
+        onYes: async function () {
+          if (onlyOne) { await removeSession(s); toast('Session deleted.'); renderStudent(); return; }
+          cleanup();
+          await s.dir.removeEntry(s.vids[a].name);
+          s.vids[a] = null;
+          try {
+            var meta = (await readJson(s.dir, 'session.json')) || {};
+            if (meta.videos) { delete meta.videos[a === 'fo' ? 'faceOn' : 'downTheLine']; await writeJson(s.dir, 'session.json', meta); }
+          } catch (e) {}
+          state.angle = s.vids.fo ? 'fo' : 'dtl';
+          state.compareIdx = defaultCompare(idx, state.angle);
+          toast(label + ' video deleted.');
+          await renderSession();
+        },
+        onNo: function () { dbox.innerHTML = ''; }
+      });
+    }
+    if ($('delFoBtn')) $('delFoBtn').onclick = function () { askDeleteVideo('fo'); };
+    if ($('delDtlBtn')) $('delDtlBtn').onclick = function () { askDeleteVideo('dtl'); };
+    $('delSessBtn').onclick = function () {
+      confirmDelete(dbox, {
+        title: 'Delete this session?',
+        html: 'This permanently deletes the session from <b>' + esc(prettyDate(s.name)) + '</b>, with its videos and saved pictures, from this computer. <b>It cannot be undone.</b>',
+        onYes: async function () { await removeSession(s); toast('Session deleted.'); renderStudent(); },
+        onNo: function () { dbox.innerHTML = ''; }
+      });
+    };
     bindPlayers(urls);
   }
 
