@@ -639,7 +639,8 @@
       renderNewSession('');
     }
     // Chrome/Edge remember the last folder used with this id, so after the first time the
-    // window opens right where the videos are. The first time it starts in the _Inbox folder.
+    // window opens right where the videos are. The first time it starts in the Videos library.
+    // (Don't pass a folder handle as startIn: a handle overrides the remembered folder.)
     $('pickBtn').onclick = async function () {
       if (!window.showOpenFilePicker) { $('pickInput').click(); return; }
       var hs;
@@ -648,7 +649,7 @@
           id: 'swing-videos', multiple: true,
           types: [{ description: 'Videos', accept: { 'video/*': ['.mp4', '.mov', '.m4v', '.3gp', '.webm'] } }]
         };
-        if (state.inbox) opts.startIn = state.inbox;
+        opts.startIn = 'videos';
         hs = await window.showOpenFilePicker(opts);
       } catch (e) {
         if (e && e.name === 'AbortError') return;
