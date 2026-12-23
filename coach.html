@@ -120,16 +120,27 @@
   .drawbar .dhint{flex:0 0 100%;min-height:20px;line-height:20px;}  /* own line, fixed height: changing tool never moves the video */
   .tbtn{background:var(--bg);border:1px solid var(--line-strong);border-radius:8px;padding:9px 13px;font-size:14px;font-weight:600;cursor:pointer;font-family:inherit;color:var(--ink);}
   .tbtn:hover{border-color:var(--accent);}
+  .tbtn:disabled{opacity:.45;cursor:not-allowed;}
+  .tbtn:disabled:hover{border-color:var(--line-strong);}
   .tbtn.active{background:var(--accent);border-color:var(--accent);color:#fff;}
   .sw{width:26px;height:26px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px var(--line-strong);cursor:pointer;display:inline-block;}
   .sw.active{box-shadow:0 0 0 3px var(--accent);}
   .howto{background:#F3F5FF;border:1px solid #C9CEF7;border-radius:12px;padding:16px 18px;margin:6px 0 4px;}
   .howto .ht{font-size:18px;font-weight:700;color:var(--ink);margin-bottom:8px;}
-  .howto ol{margin:0;padding-left:26px;font-size:17px;line-height:1.5;color:var(--ink);}
-  .howto li{margin:0 0 6px;}
-  .howto .sub{font-size:14px;color:var(--dim);display:block;}
+  .howto ol{margin:0 0 6px;padding-left:30px;font-size:20px;line-height:1.5;color:var(--ink);}
+  .howto li{margin:0 0 10px;padding-left:4px;}
+  .howto li::marker{font-weight:800;color:var(--accent-dark);}
+  .howto li.big{font-size:30px;line-height:1.35;font-weight:600;margin-top:14px;}
+  .howto li.big .sub{font-size:16px;font-weight:400;}
+  .howto .sub{font-size:15px;color:var(--dim);display:block;margin-top:2px;}
+  .howto .part{font-size:14px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:var(--accent-dark);margin:16px 0 8px;}
+  .howto .part:first-child{margin-top:2px;}
   .howto summary{font-size:18px;font-weight:700;color:var(--ink);cursor:pointer;}
-  .howto[open] summary{margin-bottom:10px;}
+  .howto[open] > summary{margin-bottom:6px;}
+  .howto .copyfirst{margin-top:14px;padding-top:12px;border-top:1px solid #C9CEF7;}
+  .howto .copyfirst summary{font-size:16px;font-weight:600;color:var(--accent-dark);}
+  .savebar{position:sticky;bottom:0;z-index:30;display:flex;align-items:center;gap:14px;flex-wrap:wrap;background:var(--bg);border-top:1px solid var(--line-strong);margin-top:10px;padding:12px 0;}
+  .savebar .hint{margin:0;}
   .scrub{display:flex;align-items:center;gap:10px;margin-top:8px;}
   .scrub input[type=range]{flex:1;accent-color:var(--mark);}
   .ptime{font-size:12px;color:var(--dim);min-width:88px;text-align:right;font-variant-numeric:tabular-nums;}
