@@ -586,9 +586,10 @@
       h += '<div class="howto"><div class="ht">How to get the videos from the phone</div>' + phoneStepsHtml() + '</div>';
     } else {
       h += '<p class="small">' + (ns.picked.length ? 'Chosen videos' : 'Waiting in your Inbox folder') +
-        '. The older of the two newest clips is set as Face-On, the newer as Down-the-Line. Change them here if that&rsquo;s wrong.</p>';
+        '. The older of the two newest clips is set as Face-On, the newer as Down-the-Line. Press play on each one to check, and change the angle here if it&rsquo;s wrong.</p>';
       items.forEach(function (it, i) {
-        h += '<div class="file-row"><div><div class="fn">' + esc(it.name) + '</div>' +
+        h += '<div class="file-row"><video class="pv" data-i="' + i + '" controls muted playsinline preload="metadata"></video>' +
+          '<div><div class="fn">' + esc(it.name) + '</div>' +
           '<div class="fm">' + esc(fmtSize(it.size)) + ' &middot; ' + esc(new Date(it.mod).toLocaleString()) + '</div></div>' +
           '<select class="role-sel" data-i="' + i + '">' +
           '<option value="skip"' + (it.role === 'skip' ? ' selected' : '') + '>Don&rsquo;t use</option>' +
@@ -613,6 +614,17 @@
     h += '<button class="btn btn-lg" id="saveSession" type="button"' + (ns.busy ? ' disabled' : '') + '>Save session</button>' +
       '<div class="hint" id="nsStatus"></div>';
     app.innerHTML = h;
+
+    // Small playable preview beside each chosen clip, so you can see which angle it is.
+    Array.prototype.forEach.call(document.querySelectorAll('.pv'), function (pv) {
+      var it = items[parseInt(pv.getAttribute('data-i'), 10)];
+      if (!it) return;
+      Promise.resolve(it.file || it.handle.getFile()).then(function (f) {
+        var u = URL.createObjectURL(f); state.urls.push(u);
+        pv.addEventListener('loadedmetadata', function () { if (pv.currentTime === 0 && pv.paused) pv.currentTime = 0.001; });
+        pv.src = u;
+      }).catch(function () {});
+    });
 
     $('backBtn').onclick = function () { renderStudent(); };
     function usePicked(files) {
