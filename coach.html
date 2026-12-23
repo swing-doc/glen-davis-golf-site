@@ -42,6 +42,14 @@
   .btn-lg{padding:16px 26px;font-size:17px;}
   .btn-secondary{background:var(--bg);color:var(--ink);border:1px solid var(--line-strong);}
   .btn-secondary:hover{background:var(--line);}
+  .btn-danger{background:var(--red);}
+  .btn-danger:hover{background:#9B2D20;}
+  .danger{margin-top:36px;padding-top:14px;border-top:1px solid var(--line);}
+  .linkbtn{background:none;border:none;color:var(--dim);font-size:14px;text-decoration:underline;cursor:pointer;font-family:inherit;padding:6px 0;}
+  .danger-box{background:var(--red-bg);border:1px solid #F1B8B1;border-radius:12px;padding:16px 18px;}
+  .danger-box h3{margin:0 0 8px;color:var(--red);}
+  .danger-box p{margin:0 0 12px;font-size:16px;line-height:1.45;}
+  .danger-box input{width:100%;max-width:420px;margin-bottom:12px;}
   .btn-row{display:flex;gap:12px;flex-wrap:wrap;margin:6px 0 18px;}
   .back{background:none;border:none;color:var(--accent);font:inherit;font-size:15px;font-weight:600;cursor:pointer;padding:0;margin-bottom:12px;}
 
@@ -109,6 +117,7 @@
   .guide.gv::after{top:0;bottom:0;left:-14px;right:-14px;}
   .guide.gh::after{left:0;right:0;top:-14px;bottom:-14px;}
   .tools,.drawbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;}
+  .drawbar .dhint{flex:0 0 100%;min-height:20px;line-height:20px;}  /* own line, fixed height: changing tool never moves the video */
   .tbtn{background:var(--bg);border:1px solid var(--line-strong);border-radius:8px;padding:9px 13px;font-size:14px;font-weight:600;cursor:pointer;font-family:inherit;color:var(--ink);}
   .tbtn:hover{border-color:var(--accent);}
   .tbtn.active{background:var(--accent);border-color:var(--accent);color:#fff;}
