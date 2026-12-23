@@ -630,19 +630,27 @@
     // window opens right where the videos are. The first time it starts in the _Inbox folder.
     $('pickBtn').onclick = async function () {
       if (!window.showOpenFilePicker) { $('pickInput').click(); return; }
+      var hs;
       try {
         var opts = {
           id: 'swing-videos', multiple: true,
           types: [{ description: 'Videos', accept: { 'video/*': ['.mp4', '.mov', '.m4v', '.3gp', '.webm'] } }]
         };
         if (state.inbox) opts.startIn = state.inbox;
-        var hs = await window.showOpenFilePicker(opts);
+        hs = await window.showOpenFilePicker(opts);
+      } catch (e) {
+        if (e && e.name === 'AbortError') return;
+        $('pickInput').click();
+        return;
+      }
+      // The window worked. If anything fails from here on, say what it was instead of hiding it.
+      try {
         var files = [];
         for (var i = 0; i < hs.length; i++) files.push(await hs[i].getFile());
         usePicked(files);
       } catch (e) {
-        if (e && e.name === 'AbortError') return;
-        $('pickInput').click();
+        ns.picked = [];
+        renderNewSession('Couldn\u2019t open the videos: ' + ((e && e.name) ? e.name + ' - ' : '') + ((e && e.message) || e));
       }
     };
     $('pickInput').onchange = function () { usePicked(Array.prototype.slice.call(this.files || [])); };
